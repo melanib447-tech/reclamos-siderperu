@@ -127,19 +127,26 @@ def mostrar_vista_previa(archivo):
 
 
 def construir_resumen(df: pd.DataFrame) -> pd.DataFrame:
-    """Suma por medida + motivo (nunca mezcla motivos) y muestra la operación realizada."""
+    """Suma por medida + procedencia + motivo (nunca mezcla motivos)."""
     d = df.copy()
     d["cantidad_num"] = pd.to_numeric(d["cantidad"], errors="coerce")
     d = d.dropna(subset=["cantidad_num"])
     if d.empty:
         return pd.DataFrame()
-    g = d.groupby(["medida", "motivo"], dropna=False)["cantidad_num"]
+    g = d.groupby(["medida", "procedencia", "motivo"], dropna=False)["cantidad_num"]
     res = g.agg(
         Total="sum",
         Operación=lambda s: " + ".join(str(int(x)) for x in s) + f" = {int(s.sum())}",
     ).reset_index()
-    res.columns = ["Medida", "Motivo", "Cantidad total", "Operación"]
+    res.columns = ["Medida", "Procedencia", "Motivo", "Cantidad total", "Operación"]
     res["Cantidad total"] = res["Cantidad total"].astype(int)
+
+    def limpiar(m):
+        return str(m).replace('"', "").replace("”", "").replace("″", "").strip()
+
+    res["Comentario"] = res.apply(
+        lambda f: f'{f["Cantidad total"]} de {limpiar(f["Medida"])}', axis=1
+    )
     return res
 
 
