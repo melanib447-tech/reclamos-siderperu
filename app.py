@@ -56,7 +56,7 @@ observaciones manuscritas, cantidad reclamada, motivo del reclamo, procedencia
 REGLAS:
 - Si un dato no se identifica, escribe "No identificado" o "Pendiente de validación". NUNCA inventes.
 - Interpretación: "mocha/mochas" = barras cortas (motivo "Barra corta"); "faltante"/"UND faltantes" =
-  unidades no recibidas (motivo "Faltante"); "sobrante" = producto recibido en exceso (motivo "Sobrante").
+  unidades no recibidas (motivo "Faltante de Varilla"); "sobrante" = producto recibido en exceso (motivo "Sobrante").
   Reconoce abreviaturas y errores ortográficos cuando el contexto lo permita.
 - Una guía puede tener varios motivos; una misma medida puede tener varios motivos.
 - NO mezcles barras cortas con faltantes. NO confundas cantidad despachada con cantidad reclamada.
