@@ -1,5 +1,6 @@
 import base64
 import copy
+import hmac
 import io
 import json
 import re
@@ -67,6 +68,73 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+
+# ------------------------------------------------------------------
+# ACCESO CON USUARIO Y CONTRASEÑA (las cuentas se definen en Secrets)
+# ------------------------------------------------------------------
+MAX_INTENTOS = 5
+SEGUNDOS_BLOQUEO = 60
+
+
+def usuarios_configurados() -> dict:
+    """Lee [usuarios] de los Secrets. Devuelve {usuario_en_minusculas: contraseña}."""
+    try:
+        return {str(k).strip().lower(): str(v) for k, v in dict(st.secrets["usuarios"]).items()}
+    except Exception:
+        return {}
+
+
+def verificar_credenciales(usuario: str, clave: str) -> bool:
+    esperado = usuarios_configurados().get(usuario.strip().lower())
+    if esperado is None:
+        hmac.compare_digest(b"x", b"y")  # tiempo parecido si el usuario no existe
+        return False
+    return hmac.compare_digest(clave.encode("utf-8"), esperado.encode("utf-8"))
+
+
+def cerrar_sesion():
+    st.session_state.clear()  # borra también el historial y los resultados de esa sesión
+
+
+def pantalla_login():
+    st.subheader("🔒 Iniciar sesión")
+    if not usuarios_configurados():
+        st.error(
+            "No hay usuarios configurados. El administrador debe agregarlos en los Secrets "
+            "de la app, en la sección [usuarios]."
+        )
+        st.stop()
+    restante = int(st.session_state.get("bloqueado_hasta", 0) - time.time())
+    if restante > 0:
+        st.error(f"Demasiados intentos fallidos. Espera {restante} segundos e inténtalo de nuevo.")
+        st.stop()
+    with st.form("login"):
+        usuario = st.text_input("Usuario")
+        clave = st.text_input("Contraseña", type="password")
+        entrar = st.form_submit_button("Ingresar", type="primary")
+    if entrar:
+        if verificar_credenciales(usuario, clave):
+            st.session_state["usuario"] = usuario.strip().lower()
+            st.session_state["intentos"] = 0
+            st.rerun()
+        else:
+            time.sleep(1)
+            st.session_state["intentos"] = st.session_state.get("intentos", 0) + 1
+            if st.session_state["intentos"] >= MAX_INTENTOS:
+                st.session_state["bloqueado_hasta"] = time.time() + SEGUNDOS_BLOQUEO
+                st.session_state["intentos"] = 0
+            st.error("Usuario o contraseña incorrectos.")
+    st.caption("¿No tienes cuenta? Solicítala al administrador de la herramienta.")
+    st.stop()
+
+
+if "usuario" not in st.session_state:
+    pantalla_login()
+    st.stop()
+
+with st.sidebar:
+    st.markdown(f"👤 **{st.session_state['usuario']}**")
+    st.button("Cerrar sesión", on_click=cerrar_sesion)
 
 st.session_state.setdefault("historial", [])
 
@@ -496,6 +564,7 @@ def guardar_en_historial(res: dict) -> str:
     nuevo = {
         "id": str(int(time.time() * 1000)),
         "hora": datetime.now(HUSO_PERU).strftime("%d/%m/%Y %H:%M"),
+        "analista": st.session_state.get("usuario", ""),
         "numero_guia": numero or "No identificado",
         "doc_sap": str(dg.get("doc_sap") or ""),
         "cliente": str(dg.get("cliente") or ""),
@@ -545,6 +614,8 @@ def historial_a_excel(historial) -> bytes:
         resumen = construir_resumen(df.reindex(columns=COLUMNAS))
         for _, f in resumen.iterrows():
             filas.append({
+                "Analista": h.get("analista", ""),
+                "Analizada el": h.get("hora", ""),
                 "Número de guía": dg.get("numero_guia", ""),
                 "DOC SAP": dg.get("doc_sap", ""),
                 "Cliente": dg.get("cliente", ""),
@@ -662,7 +733,7 @@ with tab2:
             n = len(h["resultado"].get("reclamos", []))
             titulo = f"{h['numero_guia']}  ·  {h['cliente'] or 'Cliente no identificado'}  ·  {h['fecha']}  —  {n} reclamo(s)"
             with st.expander(titulo):
-                st.caption(f"Analizada el {h['hora']}")
+                st.caption(f"Analizada el {h['hora']} por {h.get('analista') or '—'}")
                 mostrar_resultado(h["resultado"], h["id"], editable=False)
                 b1, b2 = st.columns([1, 1])
                 with b1:
