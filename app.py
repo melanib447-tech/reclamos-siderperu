@@ -1,4 +1,5 @@
 import base64
+from html import escape
 import io
 import unicodedata
 import json
@@ -533,13 +534,30 @@ res = st.session_state.get("resultado")
 if res:
     st.header("3. Resultados")
 
-    st.subheader("A. Datos generales")
+st.subheader("A. Datos generales")
     dg = res.get("datos_generales", {})
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Número de guía", dg.get("numero_guia") or "No identificado")
-    c2.metric("DOC SAP", dg.get("doc_sap") or "No identificado")
-    c3.metric("Cliente", dg.get("cliente") or "No identificado")
-    c4.metric("Fecha", dg.get("fecha") or "No identificado")
+    campos = [
+        ("Número de guía", dg.get("numero_guia")),
+        ("DOC SAP", dg.get("doc_sap")),
+        ("Cliente", dg.get("cliente")),
+        ("Fecha", dg.get("fecha")),
+    ]
+    filas_html = ""
+    for etiqueta, valor in campos:
+        dato = str(valor).strip() if valor else ""
+        dato = escape(dato) if dato else "No identificado"
+        filas_html += (
+            '<tr>'
+            '<td style="background:#F1F4F8;color:#1F4E9C;font-weight:600;padding:10px 16px;'
+            'width:200px;border-bottom:1px solid #DCE3EC;">' + escape(etiqueta) + '</td>'
+            '<td style="padding:10px 16px;border-bottom:1px solid #DCE3EC;">' + dato + '</td>'
+            '</tr>'
+        )
+    st.markdown(
+        '<table style="width:100%;border-collapse:collapse;border:1px solid #DCE3EC;">'
+        + filas_html + "</table>",
+        unsafe_allow_html=True,
+    )
 
     st.subheader("B. Detalle de reclamos")
     df = pd.DataFrame(res.get("reclamos", []))
