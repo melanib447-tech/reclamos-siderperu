@@ -1,5 +1,6 @@
 import base64
 import json
+import re
 import time
 
 import pandas as pd
@@ -126,6 +127,21 @@ def mostrar_vista_previa(archivo):
         st.image(archivo, use_container_width=True)
 
 
+# Equivalencias de medidas AUTORIZADAS. Solo agrega pares que estén en el catálogo oficial.
+# Clave: medida escrita sin espacios ni comillas, en minúsculas -> medida oficial
+EQUIVALENCIAS = {
+    "1/4": '1/4"',
+    "6mm": '1/4"',
+}
+
+
+def normalizar_medida(m) -> str:
+    """Unifica medidas equivalentes (ej. 6 mm -> 1/4"). Si no hay equivalencia, deja la original."""
+    original = str(m).strip()
+    clave = re.sub(r'[\s"”″“\']', "", original.lower())
+    return EQUIVALENCIAS.get(clave, original)
+
+
 def construir_resumen(df: pd.DataFrame) -> pd.DataFrame:
     """Suma por medida + procedencia + motivo (nunca mezcla motivos)."""
     d = df.copy()
@@ -133,12 +149,23 @@ def construir_resumen(df: pd.DataFrame) -> pd.DataFrame:
     d = d.dropna(subset=["cantidad_num"])
     if d.empty:
         return pd.DataFrame()
-    g = d.groupby(["medida", "procedencia", "motivo"], dropna=False)["cantidad_num"]
-    res = g.agg(
-        Total="sum",
-        Operación=lambda s: " + ".join(str(int(x)) for x in s) + f" = {int(s.sum())}",
-    ).reset_index()
-    res.columns = ["Medida", "Procedencia", "Motivo", "Cantidad total", "Operación"]
+    d["medida_oficial"] = d["medida"].apply(normalizar_medida)
+
+    res = (
+        d.groupby(["medida_oficial", "procedencia", "motivo"], dropna=False)
+        .agg(
+            Total=("cantidad_num", "sum"),
+            Operación=(
+                "cantidad_num",
+                lambda s: " + ".join(str(int(x)) for x in s) + f" = {int(s.sum())}",
+            ),
+            Original=("medida", lambda s: ", ".join(sorted(set(map(str, s))))),
+        )
+        .reset_index()
+    )
+    res.columns = [
+        "Medida", "Procedencia", "Motivo", "Cantidad total", "Operación", "Medidas en la guía",
+    ]
     res["Cantidad total"] = res["Cantidad total"].astype(int)
 
     def limpiar(m):
