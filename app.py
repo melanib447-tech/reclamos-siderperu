@@ -316,6 +316,170 @@ def procesar_resultado(res: dict, cat) -> dict:
             avisos.append(f"Fila {i}: falta completar {', '.join(faltan)}.")
     res.setdefault("pendientes", []).extend(avisos)
     return res
+# ===================== VERSIÓN MEJORADA =====================
+MOTIVO_POR_DEFECTO = "Faltante"  # se usa cuando la guía no indica el motivo
+
+# Para medidas que NO estén en el catálogo Excel (opcional). Ejemplo:
+# CATALOGO_MANUAL = {
+#     "1/4": {"cod": "110000123", "producto": "BC SP 1/4x9m NTP 341.031", "procedencia": "NACIONAL"},
+# }
+CATALOGO_MANUAL = {}
+
+
+def clave_medida(m) -> str:
+    """Clave común: 6 mm, 6.0 mm, 1/4 y 1/4" dan la misma clave."""
+    t = re.sub(r'[\s"”″“\']', "", str(m).lower()).replace(",", ".")
+    mm = re.fullmatch(r"[ø⌀]?(\d+(?:\.\d+)?)(mm)?", t)
+    if mm:
+        num = float(mm.group(1))
+        t = f"{int(num) if num == int(num) else num}mm"
+    t = EQUIVALENCIAS.get(t, t)
+    return re.sub(r'[\s"”″“\']', "", str(t).lower())
+
+
+def normalizar_medida(m) -> str:
+    return EQUIVALENCIAS.get(clave_medida(m), str(m).strip())
+
+
+def claves_de_texto(texto) -> set:
+    t = str(texto).lower().replace(",", ".")
+    claves = set()
+    for f in re.findall(r"\d+\s*/\s*\d+", t):
+        claves.add(clave_medida(f))
+    for n in re.findall(r"(\d+(?:\.\d+)?)\s*mm", t):
+        claves.add(clave_medida(n + "mm"))
+    for n in re.findall(r"[ø⌀]\s*(\d+(?:\.\d+)?)", t):
+        claves.add(clave_medida(n + "mm"))
+    return claves
+
+
+def largos(texto) -> set:
+    """Largos en mm que aparecen en un texto (ej. x9000mm o x9m -> 9000)."""
+    s = set()
+    for n, u in re.findall(r"(\d+(?:\.\d+)?)\s*(mm|m)\b", str(texto).lower()):
+        v = float(n) * (1000 if u == "m" else 1)
+        if v >= 1000:
+            s.add(int(v))
+    return s
+
+
+def completar_desde_catalogo(reclamos, cat) -> list:
+    avisos = []
+    filas = []
+    if not cat.empty:
+        c_cod = buscar_col(cat, ["sap", "codigo"]) or buscar_col(cat, ["material"])
+        c_prod = buscar_col(cat, ["producto", "descrip", "denominacion", "texto"])
+        c_med = buscar_col(cat, ["medida", "diametro"])
+        c_proc = buscar_col(cat, ["proced"])
+        if c_cod:
+            for _, f in cat.iterrows():
+                cod = txt(f.get(c_cod))
+                if es_vacio(cod):
+                    continue
+                prod = txt(f.get(c_prod)) if c_prod else ""
+                med = txt(f.get(c_med)) if c_med else ""
+                claves = claves_de_texto(f"{med} {prod}")
+                if med:
+                    claves.add(clave_medida(med))
+                filas.append({
+                    "cod": cod,
+                    "producto": prod,
+                    "procedencia": txt(f.get(c_proc)) if c_proc else "",
+                    "claves": claves,
+                })
+        else:
+            avisos.append("No encontré la columna del código SAP en el catálogo.")
+    else:
+        avisos.append("No se cargó el catálogo (o no se pudo leer).")
+
+    manual = {clave_medida(k): v for k, v in CATALOGO_MANUAL.items()}
+    ref = set()
+    for r in reclamos:
+        if not es_vacio(r.get("producto")):
+            ref |= largos(r["producto"])
+
+    for i, r in enumerate(reclamos, start=1):
+        key = clave_medida(r.get("medida", ""))
+        cand = []
+        if not es_vacio(r.get("codigo_sap")):
+            cand = [x for x in filas if x["cod"] == str(r["codigo_sap"]).strip()]
+        if not cand:
+            cand = [x for x in filas if key in x["claves"]]
+
+        elegido = None
+        if cand:
+            codigos = {x["cod"] for x in cand}
+            cand.sort(key=lambda x: -len(largos(x["producto"]) & ref))
+            elegido = cand[0]
+            if len(codigos) > 1:
+                avisos.append(
+                    f"Fila {i}: la medida {r.get('medida')} tiene varios códigos en el catálogo "
+                    f"({', '.join(sorted(codigos))}). Se asignó {elegido['cod']}; verifícalo."
+                )
+        elif key in manual:
+            m = manual[key]
+            elegido = {"cod": m.get("cod", ""), "producto": m.get("producto", ""),
+                       "procedencia": m.get("procedencia", "")}
+        else:
+            avisos.append(
+                f"Fila {i}: la medida {r.get('medida')} no está en el catálogo. "
+                "Agrégala al Excel o a CATALOGO_MANUAL en app.py."
+            )
+
+        if elegido:
+            if es_vacio(r.get("codigo_sap")) and elegido["cod"]:
+                r["codigo_sap"] = elegido["cod"]
+            if es_vacio(r.get("producto")) and elegido["producto"]:
+                r["producto"] = elegido["producto"]
+            if es_vacio(r.get("procedencia")) and elegido["procedencia"]:
+                r["procedencia"] = elegido["procedencia"]
+    return avisos
+
+
+def procesar_resultado(res: dict, cat) -> dict:
+    reclamos = res.get("reclamos", [])
+    avisos = []
+
+    # 1. Motivos: mocha/mochas = Barra corta, etc.
+    for r in reclamos:
+        r["motivo"] = normalizar_motivo(r.get("motivo", ""))
+
+    # 2. Código, producto y procedencia desde el catálogo
+    avisos += completar_desde_catalogo(reclamos, cat)
+
+    # 3. Motivo por defecto si la guía no lo indica
+    for i, r in enumerate(reclamos, start=1):
+        if es_vacio(r.get("motivo")):
+            r["motivo"] = MOTIVO_POR_DEFECTO
+            avisos.append(
+                f"Fila {i}: la guía no indica el motivo; se asignó '{MOTIVO_POR_DEFECTO}' "
+                "por regla configurada. Confírmalo."
+            )
+
+    # 4. Área: copiar de otra fila con igual procedencia y motivo; si no, queda pendiente
+    for r in reclamos:
+        if es_vacio(r.get("area")):
+            vecinas = [
+                x["area"] for x in reclamos
+                if not es_vacio(x.get("area"))
+                and x.get("procedencia") == r.get("procedencia")
+                and x.get("motivo") == r.get("motivo")
+            ]
+            r["area"] = vecinas[0] if vecinas else "Pendiente de validación"
+
+    # 5. Lo que no se pudo completar queda vacío y se avisa en la sección 5
+    for i, r in enumerate(reclamos, start=1):
+        faltan = []
+        for campo in ["codigo_sap", "producto", "procedencia"]:
+            if es_vacio(r.get(campo)):
+                r[campo] = ""
+                faltan.append(campo)
+        if faltan:
+            avisos.append(f"Fila {i}: no se pudo completar {', '.join(faltan)}.")
+
+    res.setdefault("pendientes", []).extend(avisos)
+    return res
+
 
 # ------------------------------------------------------------------
 # SECCIÓN 1 – CARGAR GUÍA
@@ -327,11 +491,14 @@ with col_a:
         "Arrastra aquí la guía o selecciona un archivo (PDF, PNG, JPG)",
         type=["pdf", "png", "jpg", "jpeg"],
     )
-    cat = st.file_uploader(
-        "Catálogo / matriz oficial (opcional, CSV) – procedencia, área y equivalencias",
-        type=["csv"],
+ cat = st.file_uploader(
+        "Catálogo / matriz oficial (opcional, Excel o CSV) – procedencia, área y equivalencias",
+        type=["csv", "xlsx"],
     )
-    catalogo_txt = cat.getvalue().decode("utf-8", errors="ignore") if cat else ""
+    catalogo_df = cargar_catalogo(cat)
+    catalogo_txt = catalogo_df.to_csv(index=False) if not catalogo_df.empty else ""
+    if cat:
+        st.caption(f"Catálogo leído: {len(catalogo_df)} filas. Columnas: {', '.join(map(str, catalogo_df.columns))}")
     if archivo:
         st.success(f"Archivo cargado: {archivo.name}")
 with col_b:
