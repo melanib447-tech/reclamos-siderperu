@@ -534,7 +534,7 @@ res = st.session_state.get("resultado")
 if res:
     st.header("3. Resultados")
 
-st.subheader("A. Datos generales")
+    st.subheader("A. Datos generales")
     dg = res.get("datos_generales", {})
     campos = [
         ("Número de guía", dg.get("numero_guia")),
