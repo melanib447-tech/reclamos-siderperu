@@ -317,7 +317,7 @@ def procesar_resultado(res: dict, cat) -> dict:
     res.setdefault("pendientes", []).extend(avisos)
     return res
 # ===================== VERSIÓN MEJORADA =====================
-MOTIVO_POR_DEFECTO = "Faltante"  # se usa cuando la guía no indica el motivo
+MOTIVO_POR_DEFECTO = "Faltante de varilla"  # se usa cuando la guía no indica el motivo
 
 # Para medidas que NO estén en el catálogo Excel (opcional). Ejemplo:
 # CATALOGO_MANUAL = {
