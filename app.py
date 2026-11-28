@@ -10,7 +10,7 @@ from google.genai import types
 # ------------------------------------------------------------------
 # CONFIGURACIÓN
 # ------------------------------------------------------------------
-MODELO = "gemini-2.5-flash"  # verifica en Google AI Studio el modelo vigente
+MODELO = "gemini-4-hydrogen"  # verifica en Google AI Studio el modelo vigente
 MAX_REINTENTOS = 3
 
 st.set_page_config(
