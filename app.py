@@ -491,7 +491,7 @@ with col_a:
         "Arrastra aquí la guía o selecciona un archivo (PDF, PNG, JPG)",
         type=["pdf", "png", "jpg", "jpeg"],
     )
- cat = st.file_uploader(
+    cat = st.file_uploader(
         "Catálogo / matriz oficial (opcional, Excel o CSV) – procedencia, área y equivalencias",
         type=["csv", "xlsx"],
     )
