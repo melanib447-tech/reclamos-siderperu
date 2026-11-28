@@ -323,7 +323,13 @@ MOTIVO_POR_DEFECTO = "Faltante"  # se usa cuando la guía no indica el motivo
 # CATALOGO_MANUAL = {
 #     "1/4": {"cod": "110000123", "producto": "BC SP 1/4x9m NTP 341.031", "procedencia": "NACIONAL"},
 # }
-CATALOGO_MANUAL = {}
+CATALOGO_MANUAL = {
+    "1/4": {
+        "cod": "PON_AQUI_EL_CODIGO_SAP",
+        "producto": "BC SP 6mmx9000mm NTP 341.031/ASTM A615",
+        "procedencia": "NACIONAL",
+    },
+}
 
 
 def clave_medida(m) -> str:
