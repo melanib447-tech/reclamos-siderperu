@@ -194,7 +194,7 @@ def generar_comentarios(resumen: pd.DataFrame) -> list[str]:
 # Todas estas palabras significan el motivo oficial de la izquierda.
 MOTIVOS_EQUIV = {
     "Barra corta": ["mocha", "mochas", "barra corta", "barras cortas", "corto", "cortos", "corta", "cortas"],
-    "Faltante": ["faltante", "faltantes", "und faltantes", "falta"],
+    "Faltante de Varilla": ["faltante", "faltantes", "und faltantes", "falta"],
     "Sobrante": ["sobrante", "sobrantes"],
 }
 VACIOS = ("", "pendiente de validación", "pendiente de validacion", "no identificado", "nan", "none")
