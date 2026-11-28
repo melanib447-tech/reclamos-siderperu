@@ -1,4 +1,6 @@
 import base64
+import io
+import unicodedata
 import json
 import re
 import time
@@ -150,6 +152,7 @@ def construir_resumen(df: pd.DataFrame) -> pd.DataFrame:
     if d.empty:
         return pd.DataFrame()
     d["medida_oficial"] = d["medida"].apply(normalizar_medida)
+    d["motivo"] = d["motivo"].apply(normalizar_motivo)
 
     res = (
         d.groupby(["medida_oficial", "procedencia", "motivo"], dropna=False)
@@ -187,7 +190,132 @@ def generar_comentarios(resumen: pd.DataFrame) -> list[str]:
             f"correspondientes al motivo {motivo}, para revisión del área responsable."
         )
     return comentarios
+# ---------- EQUIVALENCIAS DE MOTIVOS ----------
+# Todas estas palabras significan el motivo oficial de la izquierda.
+MOTIVOS_EQUIV = {
+    "Barra corta": ["mocha", "mochas", "barra corta", "barras cortas", "corto", "cortos", "corta", "cortas"],
+    "Faltante": ["faltante", "faltantes", "und faltantes", "falta"],
+    "Sobrante": ["sobrante", "sobrantes"],
+}
+VACIOS = ("", "pendiente de validación", "pendiente de validacion", "no identificado", "nan", "none")
+PATRON_MEDIDA = r"\d+\s*/\s*\d+|\d+(?:[.,]\d+)?\s*mm"
 
+
+def es_vacio(v) -> bool:
+    return str(v if v is not None else "").strip().lower() in VACIOS
+
+
+def txt(v) -> str:
+    return "" if pd.isna(v) else str(v).strip()
+
+
+def sin_tildes(t) -> str:
+    return "".join(
+        c for c in unicodedata.normalize("NFD", str(t)) if unicodedata.category(c) != "Mn"
+    ).lower()
+
+
+def normalizar_motivo(m) -> str:
+    t = sin_tildes(m)
+    for oficial, sinonimos in MOTIVOS_EQUIV.items():
+        if any(re.search(rf"\b{re.escape(s)}\b", t) for s in sinonimos):
+            return oficial
+    return str(m).strip()
+
+
+def clave_medida(m) -> str:
+    """Clave para comparar medidas: 6 mm y 1/4" dan la misma clave."""
+    t = re.sub(r'[\s"”″“\']', "", str(m).lower())
+    t = EQUIVALENCIAS.get(t, t).lower()
+    return re.sub(r'[\s"”″“\']', "", t)
+
+
+def buscar_col(df, palabras):
+    for col in df.columns:
+        if any(p in sin_tildes(col) for p in palabras):
+            return col
+    return None
+
+
+def cargar_catalogo(archivo) -> pd.DataFrame:
+    if archivo is None:
+        return pd.DataFrame()
+    try:
+        datos = io.BytesIO(archivo.getvalue())
+        if archivo.name.lower().endswith(".xlsx"):
+            hojas = pd.read_excel(datos, sheet_name=None, dtype=str)
+            return pd.concat(hojas.values(), ignore_index=True)
+        return pd.read_csv(datos, dtype=str, sep=None, engine="python", encoding="utf-8-sig")
+    except Exception:
+        return pd.DataFrame()
+
+
+def completar_desde_catalogo(reclamos, cat) -> list:
+    """Completa código SAP, producto y procedencia buscando la medida (con equivalencias) en el catálogo."""
+    if cat.empty:
+        return ["No se cargó el catálogo: no se pudo completar código, producto ni procedencia."]
+    c_cod = buscar_col(cat, ["sap", "codigo"])
+    c_prod = buscar_col(cat, ["producto", "descrip", "material"])
+    c_med = buscar_col(cat, ["medida", "diametro"])
+    c_proc = buscar_col(cat, ["proced"])
+    if not c_cod:
+        return ["No encontré la columna del código SAP en el catálogo."]
+
+    filas = []
+    for _, f in cat.iterrows():
+        cod = txt(f.get(c_cod))
+        if es_vacio(cod):
+            continue
+        texto = " ".join(txt(f.get(c)) for c in (c_med, c_prod) if c).lower()
+        filas.append({
+            "cod": cod,
+            "producto": txt(f.get(c_prod)) if c_prod else "",
+            "procedencia": txt(f.get(c_proc)) if c_proc else "",
+            "medidas": {clave_medida(x) for x in re.findall(PATRON_MEDIDA, texto)},
+        })
+
+    avisos = []
+    for i, r in enumerate(reclamos, start=1):
+        key = clave_medida(r.get("medida", ""))
+        if not es_vacio(r.get("codigo_sap")):
+            cand = [x for x in filas if x["cod"] == str(r["codigo_sap"]).strip()]
+        else:
+            cand = [x for x in filas if key in x["medidas"]]
+        codigos = {x["cod"] for x in cand}
+        if len(codigos) == 1:
+            def primero(campo):
+                return next((x[campo] for x in cand if x[campo]), "")
+            if es_vacio(r.get("codigo_sap")):
+                r["codigo_sap"] = cand[0]["cod"]
+            if es_vacio(r.get("producto")):
+                r["producto"] = primero("producto")
+            if es_vacio(r.get("procedencia")):
+                r["procedencia"] = primero("procedencia")
+        elif len(codigos) > 1:
+            avisos.append(
+                f"Fila {i}: la medida {r.get('medida')} coincide con varios códigos del catálogo "
+                f"({', '.join(sorted(codigos))}). Elige el correcto."
+            )
+        else:
+            avisos.append(f"Fila {i}: la medida {r.get('medida')} no se encontró en el catálogo.")
+    return avisos
+
+
+def procesar_resultado(res: dict, cat) -> dict:
+    reclamos = res.get("reclamos", [])
+    for r in reclamos:
+        r["motivo"] = normalizar_motivo(r.get("motivo", ""))
+    avisos = completar_desde_catalogo(reclamos, cat)
+    for i, r in enumerate(reclamos, start=1):
+        faltan = []
+        for campo in ["codigo_sap", "producto", "procedencia", "area"]:
+            if es_vacio(r.get(campo)):
+                r[campo] = ""
+                faltan.append(campo)
+        if faltan:
+            avisos.append(f"Fila {i}: falta completar {', '.join(faltan)}.")
+    res.setdefault("pendientes", []).extend(avisos)
+    return res
 
 # ------------------------------------------------------------------
 # SECCIÓN 1 – CARGAR GUÍA
@@ -217,8 +345,9 @@ st.header("2. Analizar documento")
 if st.button("Analizar guía", type="primary", disabled=archivo is None):
     try:
         with st.spinner("Analizando la guía con IA…"):
-            st.session_state["resultado"] = analizar_con_ia(
-                archivo.getvalue(), archivo.type, catalogo_txt
+            st.session_state["resultado"] = procesar_resultado(
+                analizar_con_ia(archivo.getvalue(), archivo.type, catalogo_txt),
+                cargar_catalogo(cat),
             )
         st.success("Análisis terminado. Revisa y valida los resultados.")
     except Exception as e:
