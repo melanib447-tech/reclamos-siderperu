@@ -17,7 +17,9 @@ from google.genai import types
 # ------------------------------------------------------------------
 # CONFIGURACIÓN
 # ------------------------------------------------------------------
-MODELO = "gemini-4-hydrogen"  # verifica en Google AI Studio el modelo vigente
+# Modelos en orden de preferencia. Si uno agota su cuota diaria o no existe, se prueba el siguiente.
+# Verifica los nombres y los límites gratuitos en https://ai.dev/rate-limit
+MODELOS = ["gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
 MAX_REINTENTOS = 3
 MOTIVO_POR_DEFECTO = "Faltante"  # se usa cuando la guía no indica el motivo
 
@@ -34,9 +36,30 @@ MOTIVOS_EQUIV = {
     "Sobrante": ["sobrante", "sobrantes"],
 }
 
+# Matriz de clasificación del Excel "MEDIDAS Y SU CLASIFICACIÓN":
+# según procedencia (y el área que el Excel asigna a cada material) se define el motivo oficial.
+# El Excel marca con "-" los casos que la matriz no contempla.
+MATRIZ_CLASIFICACION = {
+    "IMPORTADO": {  # siempre LOGÍSTICA
+        "Faltante": "Error de estandarizado (Faltante)",
+        "Barra corta": "Error de estandarizado (Corta)",
+        "Sobrante": "Sobrantes de Producto [L]",
+    },
+    "NACIONAL_CALIDAD": {
+        "Faltante": "Faltante de Varilla",
+        "Barra corta": "Barra Corta",
+        "Sobrante": "Sobrantes de Producto [C]",
+    },
+    "NACIONAL_LOGISTICA": {
+        "Faltante": "Faltante de Material [L]",
+        "Barra corta": "-",
+        "Sobrante": "Sobrantes de Producto [L]",
+    },
+}
+
 # Para medidas que NO estén en el catálogo Excel (opcional). Ejemplo:
 # CATALOGO_MANUAL = {
-#     "1/4": {"cod": "CODIGO_SAP_REAL", "producto": "NOMBRE REAL DEL PRODUCTO", "procedencia": "NACIONAL"},
+#     "1/4": {"cod": "CODIGO_SAP_REAL", "producto": "NOMBRE REAL DEL PRODUCTO", "procedencia": "NACIONAL", "area": "CALIDAD"},
 # }
 CATALOGO_MANUAL = {}
 
@@ -157,7 +180,10 @@ REGLAS:
   Reconoce abreviaturas y errores ortográficos cuando el contexto lo permita.
 - Una guía puede tener varios motivos; una misma medida puede tener varios motivos.
 - NO mezcles barras cortas con faltantes. NO confundas cantidad despachada con cantidad reclamada.
-- La equivalencia entre medidas (ej. 1/4" y 6 mm) solo si está en el catálogo entregado; si no, pendiente.
+- Equivalencia autorizada: 1/4" y 6 mm son la misma medida. Cualquier otra equivalencia solo si está
+  en el catálogo entregado; si no, pendiente.
+- El campo "motivo" debe ser exactamente "Faltante", "Barra corta" o "Sobrante". La clasificación
+  oficial según la matriz la calcula la aplicación a partir de la procedencia y el área.
 - La procedencia y el área SOLO se toman del catálogo/matriz entregados. Si no hay catálogo
   o el producto no aparece, procedencia = "Pendiente de validación". No la deduzcas por la medida.
 - codigo_sap y producto: tómalos de la descripción impresa del ítem en la guía cuando aparezcan.
@@ -204,6 +230,22 @@ def normalizar_motivo(m) -> str:
     return str(m).strip()
 
 
+def clasificar(procedencia, area, motivo) -> str:
+    """Motivo oficial de la matriz del Excel según procedencia, área y tipo de motivo.
+    Devuelve "" si no hay datos suficientes y "-" si la matriz no contempla ese caso."""
+    p = sin_tildes(procedencia if procedencia is not None else "")
+    a = sin_tildes(area if area is not None else "")
+    if "import" in p:
+        perfil = MATRIZ_CLASIFICACION["IMPORTADO"]
+    elif "nacional" in p and "calidad" in a:
+        perfil = MATRIZ_CLASIFICACION["NACIONAL_CALIDAD"]
+    elif "nacional" in p and "logistica" in a:
+        perfil = MATRIZ_CLASIFICACION["NACIONAL_LOGISTICA"]
+    else:
+        return ""
+    return perfil.get(normalizar_motivo(motivo if motivo is not None else ""), "")
+
+
 def clave_medida(m) -> str:
     """Clave común: 6 mm, 6.0 mm, 1/4 y 1/4" dan la misma clave."""
     t = re.sub(r'[\s"”″“\']', "", str(m).lower()).replace(",", ".")
@@ -222,7 +264,8 @@ def normalizar_medida(m) -> str:
 def claves_de_texto(texto) -> set:
     t = str(texto).lower().replace(",", ".")
     claves = set()
-    for f in re.findall(r"\d+\s*/\s*\d+", t):
+    # (?<![\d.])(?<!\d\s): evita tomar "1/4" dentro de 1.1/4" o 1 1/4"
+    for f in re.findall(r"(?<![\d.])(?<!\d\s)\d+\s*/\s*\d+", t):
         claves.add(clave_medida(f))
     for n in re.findall(r"(\d+(?:\.\d+)?)\s*mm", t):
         claves.add(clave_medida(n + "mm"))
@@ -268,8 +311,12 @@ def completar_desde_catalogo(reclamos, cat) -> list:
     avisos = []
     filas = []
     if not cat.empty:
-        c_cod = buscar_col(cat, ["sap", "codigo"]) or buscar_col(cat, ["material"])
+        c_cod = buscar_col(cat, ["sap", "codigo", "cod"]) or buscar_col(cat, ["material"])
         c_prod = buscar_col(cat, ["producto", "descrip", "denominacion", "texto"])
+        if not c_prod:  # p. ej. columna "SKU_Material"
+            c_mat = buscar_col(cat, ["material"])
+            c_prod = c_mat if c_mat != c_cod else None
+        c_area = buscar_col(cat, ["area"])
         c_med = buscar_col(cat, ["medida", "diametro"])
         c_proc = buscar_col(cat, ["proced"])
         if c_cod:
@@ -286,6 +333,7 @@ def completar_desde_catalogo(reclamos, cat) -> list:
                     "cod": cod,
                     "producto": prod,
                     "procedencia": txt(f.get(c_proc)) if c_proc else "",
+                    "area": txt(f.get(c_area)) if c_area else "",
                     "claves": claves,
                 })
         else:
@@ -307,10 +355,25 @@ def completar_desde_catalogo(reclamos, cat) -> list:
         if not cand:
             cand = [x for x in filas if key in x["claves"]]
 
+        # Si ya se conoce la procedencia, solo se consideran materiales de esa procedencia
+        proc_r = "" if es_vacio(r.get("procedencia")) else sin_tildes(r["procedencia"]).strip()
+        if cand and proc_r:
+            mismas = [x for x in cand if sin_tildes(x["procedencia"]).strip() == proc_r]
+            if mismas:
+                cand = mismas
+            else:
+                avisos.append(
+                    f"Fila {i}: el catálogo no tiene la medida {r.get('medida')} con procedencia "
+                    f"{r.get('procedencia')}. Verifica la procedencia."
+                )
+
         elegido = None
         if cand:
             codigos = {x["cod"] for x in cand}
-            cand.sort(key=lambda x: -len(largos(x["producto"]) & ref))
+            cand.sort(key=lambda x: (
+                -len(largos(x["producto"]) & ref),
+                not sin_tildes(x["producto"]).startswith("bc"),  # a igualdad, prefiere barras BC
+            ))
             elegido = cand[0]
             if len(codigos) > 1:
                 avisos.append(
@@ -320,7 +383,7 @@ def completar_desde_catalogo(reclamos, cat) -> list:
         elif key in manual:
             m = manual[key]
             elegido = {"cod": m.get("cod", ""), "producto": m.get("producto", ""),
-                       "procedencia": m.get("procedencia", "")}
+                       "procedencia": m.get("procedencia", ""), "area": m.get("area", "")}
         else:
             avisos.append(
                 f"Fila {i}: la medida {r.get('medida')} no está en el catálogo. "
@@ -334,6 +397,12 @@ def completar_desde_catalogo(reclamos, cat) -> list:
                 r["producto"] = elegido["producto"]
             if es_vacio(r.get("procedencia")) and elegido["procedencia"]:
                 r["procedencia"] = elegido["procedencia"]
+            # El área la define el Excel para ese material (solo si coincide la procedencia)
+            if elegido.get("area") and (
+                sin_tildes(r.get("procedencia") or "").strip()
+                == sin_tildes(elegido["procedencia"]).strip()
+            ):
+                r["area"] = elegido["area"]
     return avisos
 
 
@@ -357,16 +426,22 @@ def procesar_resultado(res: dict, cat) -> dict:
                 "por regla configurada. Confírmalo."
             )
 
-    # 4. Área: copiar de otra fila con igual procedencia y motivo; si no, queda pendiente
+    # 4. Área: la define el Excel por material. Si falta: IMPORTADO siempre es LOGÍSTICA;
+    #    en NACIONAL depende del material (CALIDAD o LOGÍSTICA), así que queda pendiente.
     for r in reclamos:
         if es_vacio(r.get("area")):
-            vecinas = [
-                x["area"] for x in reclamos
-                if not es_vacio(x.get("area"))
-                and x.get("procedencia") == r.get("procedencia")
-                and x.get("motivo") == r.get("motivo")
-            ]
-            r["area"] = vecinas[0] if vecinas else "Pendiente de validación"
+            if "import" in sin_tildes(r.get("procedencia") or ""):
+                r["area"] = "LOGÍSTICA"
+            else:
+                r["area"] = "Pendiente de validación"
+
+    # 4b. Casos que la matriz marca con "-"
+    for i, r in enumerate(reclamos, start=1):
+        if clasificar(r.get("procedencia"), r.get("area"), r.get("motivo")) == "-":
+            avisos.append(
+                f"Fila {i}: la matriz no contempla el motivo '{r.get('motivo')}' para material "
+                "NACIONAL de LOGÍSTICA. Revísalo."
+            )
 
     # 5. Lo que no se pudo completar queda vacío y se avisa en Validación
     for i, r in enumerate(reclamos, start=1):
@@ -386,7 +461,8 @@ def procesar_resultado(res: dict, cat) -> dict:
 # IA
 # ------------------------------------------------------------------
 def analizar_con_ia(archivo_bytes: bytes, mime: str, catalogo_txt: str) -> dict:
-    """Envía la guía al modelo con reintentos limitados ante errores temporales (503, 429...)."""
+    """Envía la guía al modelo. Reintenta errores temporales y, si un modelo agotó su cuota
+    diaria o no existe, prueba el siguiente de MODELOS."""
     client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
     contenido = [
         types.Part.from_bytes(data=archivo_bytes, mime_type=mime),
@@ -402,21 +478,41 @@ def analizar_con_ia(archivo_bytes: bytes, mime: str, catalogo_txt: str) -> dict:
         response_mime_type="application/json",
         temperature=0,
     )
-    ultimo_error = None
-    for intento in range(1, MAX_REINTENTOS + 1):
-        try:
-            resp = client.models.generate_content(model=MODELO, contents=contenido, config=config)
-            return json.loads(resp.text)
-        except Exception as e:
-            ultimo_error = e
-            codigo = getattr(e, "code", None)
-            temporal = codigo in (429, 500, 503, 504) or "503" in str(e)
-            if temporal and intento < MAX_REINTENTOS:
-                st.toast(f"El modelo está ocupado. Reintentando ({intento}/{MAX_REINTENTOS - 1})…")
-                time.sleep(2 * intento)
-                continue
-            break
-    raise RuntimeError(f"No se pudo completar el análisis: {ultimo_error}")
+    detalles = []
+    solo_cuota = True  # True mientras todos los fallos sean cuota diaria o modelo inexistente
+    for modelo in MODELOS:
+        for intento in range(1, MAX_REINTENTOS + 1):
+            try:
+                resp = client.models.generate_content(model=modelo, contents=contenido, config=config)
+                datos = json.loads(resp.text)
+                datos["_modelo"] = modelo
+                return datos
+            except Exception as e:
+                msg = str(e).lower()
+                codigo = getattr(e, "code", None)
+                diaria = codigo == 429 and ("perday" in msg or "per day" in msg)
+                no_existe = codigo == 404 or "not_found" in msg
+                temporal = (
+                    codigo in (429, 500, 503, 504)
+                    or "503" in msg
+                    or isinstance(e, json.JSONDecodeError)
+                ) and not diaria
+                if temporal and intento < MAX_REINTENTOS:
+                    st.toast(f"El modelo {modelo} está ocupado. Reintentando ({intento}/{MAX_REINTENTOS - 1})…")
+                    time.sleep(5 * intento if codigo == 429 else 2 * intento)
+                    continue
+                if not (diaria or no_existe):
+                    solo_cuota = False
+                detalles.append(f"{modelo}: {str(e)[:150]}")
+                break  # pasa al siguiente modelo
+    if solo_cuota and detalles:
+        raise RuntimeError(
+            "Se agotó la cuota diaria gratuita de la IA en todos los modelos configurados. "
+            "Se renueva a medianoche (hora del Pacífico de EE. UU.), alrededor de las 3:00 a. m. en Perú. "
+            "Puedes esperar, usar una clave de otro proyecto de Google AI Studio, o activar "
+            "facturación en AI Studio (eso pasa a nivel de pago y puede generar costo)."
+        )
+    raise RuntimeError("No se pudo completar el análisis. Detalle: " + " | ".join(detalles))
 
 
 # ------------------------------------------------------------------
@@ -431,9 +527,14 @@ def construir_resumen(df: pd.DataFrame) -> pd.DataFrame:
         return pd.DataFrame()
     d["medida_oficial"] = d["medida"].apply(normalizar_medida)
     d["motivo"] = d["motivo"].apply(normalizar_motivo)
+    for c in ["procedencia", "area"]:
+        d[c] = d[c].fillna("")
+    d["clasificacion"] = d.apply(
+        lambda f: clasificar(f["procedencia"], f["area"], f["motivo"]), axis=1
+    )
 
     res = (
-        d.groupby(["medida_oficial", "procedencia", "motivo"], dropna=False)
+        d.groupby(["medida_oficial", "procedencia", "area", "motivo", "clasificacion"], dropna=False)
         .agg(
             Total=("cantidad_num", "sum"),
             Operación=(
@@ -445,7 +546,8 @@ def construir_resumen(df: pd.DataFrame) -> pd.DataFrame:
         .reset_index()
     )
     res.columns = [
-        "Medida", "Procedencia", "Motivo", "Cantidad total", "Operación", "Medidas en la guía",
+        "Medida", "Procedencia", "Área", "Motivo", "Clasificación",
+        "Cantidad total", "Operación", "Medidas en la guía",
     ]
     res["Cantidad total"] = res["Cantidad total"].astype(int)
 
@@ -453,7 +555,7 @@ def construir_resumen(df: pd.DataFrame) -> pd.DataFrame:
         return str(m).replace('"', "").replace("”", "").replace("″", "").strip()
 
     res["Comentario"] = res.apply(
-        lambda f: f'{f["Cantidad total"]} de {limpiar(f["Medida"])}', axis=1
+        lambda f: f'{f["Cantidad total"]} de {limpiar(f["Medida"])};', axis=1
     )
     return res
 
@@ -463,9 +565,13 @@ def generar_comentarios(resumen: pd.DataFrame) -> list:
     for _, f in resumen.iterrows():
         motivo = str(f["Motivo"])
         unidad = "barras cortas" if "corta" in motivo.lower() else "unidades"
+        clasif = str(f["Clasificación"] or "").strip()
+        motivo_oficial = clasif if clasif not in ("", "-") else motivo
+        area = str(f["Área"] or "").strip()
+        destino = f"del área de {area}" if area and "pendiente" not in area.lower() else "del área responsable"
         comentarios.append(
             f'Se identificaron {f["Cantidad total"]} {unidad} de {f["Medida"]}, '
-            f"correspondientes al motivo {motivo}, para revisión del área responsable."
+            f"correspondientes al motivo {motivo_oficial}, para revisión {destino};"
         )
     return comentarios
 
@@ -622,7 +728,9 @@ def historial_a_excel(historial) -> bytes:
                 "Fecha": dg.get("fecha", ""),
                 "Medida": f["Medida"],
                 "Procedencia": f["Procedencia"],
+                "Área": f["Área"],
                 "Motivo": f["Motivo"],
+                "Clasificación": f["Clasificación"],
                 "Cantidad total": f["Cantidad total"],
                 "Comentario": f["Comentario"],
             })
@@ -667,13 +775,12 @@ with tab1:
     if st.button("Analizar guía", type="primary", disabled=archivo is None):
         try:
             with st.spinner("Analizando la guía con IA…"):
-                resultado = procesar_resultado(
-                    analizar_con_ia(archivo.getvalue(), archivo.type, catalogo_txt),
-                    catalogo_df,
-                )
+                datos = analizar_con_ia(archivo.getvalue(), archivo.type, catalogo_txt)
+                modelo = datos.pop("_modelo", "")
+                resultado = procesar_resultado(datos, catalogo_df)
             st.session_state["resultado"] = resultado
             st.session_state["actual_id"] = guardar_en_historial(resultado)
-            st.success("Análisis terminado. Revisa y valida los resultados.")
+            st.success(f"Análisis terminado (modelo: {modelo}). Revisa y valida los resultados.")
         except Exception as e:
             st.error(str(e))
 
