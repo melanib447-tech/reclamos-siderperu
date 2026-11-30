@@ -17,9 +17,9 @@ from google.genai import types
 # ------------------------------------------------------------------
 # CONFIGURACIÓN
 # ------------------------------------------------------------------
-# Modelos en orden de preferencia. Si uno agota su cuota diaria o no existe, se prueba el siguiente.
-# Verifica los nombres y los límites gratuitos en https://ai.dev/rate-limit
-MODELOS = ["gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+# Modelo que analiza las guías. Se deja uno solo para que la lectura sea siempre la misma.
+# (Si algún día agregas otro, la app lo usará solo cuando este agote su cuota diaria.)
+MODELOS = ["gemini-4-hydrogen"]
 MAX_REINTENTOS = 3
 MOTIVO_POR_DEFECTO = "Faltante"  # se usa cuando la guía no indica el motivo
 
@@ -434,10 +434,10 @@ def analizar_con_ia(archivo_bytes: bytes, mime: str, catalogo_txt: str) -> dict:
                 break  # pasa al siguiente modelo
     if solo_cuota and detalles:
         raise RuntimeError(
-            "Se agotó la cuota diaria gratuita de la IA en todos los modelos configurados. "
-            "Se renueva a medianoche (hora del Pacífico de EE. UU.), alrededor de las 3:00 a. m. en Perú. "
-            "Puedes esperar, usar una clave de otro proyecto de Google AI Studio, o activar "
-            "facturación en AI Studio (eso pasa a nivel de pago y puede generar costo)."
+            "Se agotó el límite diario gratuito de la IA (límite de solicitudes por día de Google). "
+            "Se renueva a medianoche, hora del Pacífico de EE. UU. (alrededor de las 3:00 a. m. en Perú). "
+            "Para analizar más guías por día habría que activar el plan de pago en Google AI Studio, "
+            "que cobra por uso."
         )
     raise RuntimeError("No se pudo completar el análisis. Detalle: " + " | ".join(detalles))
 
