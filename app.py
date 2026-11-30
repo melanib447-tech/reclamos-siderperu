@@ -41,17 +41,17 @@ MOTIVOS_EQUIV = {
 # El Excel marca con "-" los casos que la matriz no contempla.
 MATRIZ_CLASIFICACION = {
     "IMPORTADO": {  # siempre LOGÍSTICA
-        "Faltante": "Error de estandarizado (Faltante)",
+        "Faltante de Varilla": "Error de estandarizado (Faltante)",
         "Barra corta": "Error de estandarizado (Corta)",
         "Sobrante": "Sobrantes de Producto [L]",
     },
     "NACIONAL_CALIDAD": {
-        "Faltante": "Faltante de Varilla",
+        "Faltante de Varilla": "Faltante de Varilla",
         "Barra corta": "Barra Corta",
         "Sobrante": "Sobrantes de Producto [C]",
     },
     "NACIONAL_LOGISTICA": {
-        "Faltante": "Faltante de Material [L]",
+        "Faltante de Varilla": "Faltante de Material [L]",
         "Barra corta": "-",
         "Sobrante": "Sobrantes de Producto [L]",
     },
