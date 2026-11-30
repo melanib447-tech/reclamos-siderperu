@@ -36,30 +36,9 @@ MOTIVOS_EQUIV = {
     "Sobrante": ["sobrante", "sobrantes"],
 }
 
-# Matriz de clasificación del Excel "MEDIDAS Y SU CLASIFICACIÓN":
-# según procedencia (y el área que el Excel asigna a cada material) se define el motivo oficial.
-# El Excel marca con "-" los casos que la matriz no contempla.
-MATRIZ_CLASIFICACION = {
-    "IMPORTADO": {  # siempre LOGÍSTICA
-        "Faltante de Varilla": "Error de estandarizado (Faltante)",
-        "Barra corta": "Error de estandarizado (Corta)",
-        "Sobrante": "Sobrantes de Producto [L]",
-    },
-    "NACIONAL_CALIDAD": {
-        "Faltante de Varilla": "Faltante de Varilla",
-        "Barra corta": "Barra Corta",
-        "Sobrante": "Sobrantes de Producto [C]",
-    },
-    "NACIONAL_LOGISTICA": {
-        "Faltante de Varilla": "Faltante de Material [L]",
-        "Barra corta": "-",
-        "Sobrante": "Sobrantes de Producto [L]",
-    },
-}
-
 # Para medidas que NO estén en el catálogo Excel (opcional). Ejemplo:
 # CATALOGO_MANUAL = {
-#     "1/4": {"cod": "CODIGO_SAP_REAL", "producto": "NOMBRE REAL DEL PRODUCTO", "procedencia": "NACIONAL", "area": "CALIDAD"},
+#     "1/4": {"cod": "CODIGO_SAP_REAL", "producto": "NOMBRE REAL DEL PRODUCTO", "procedencia": "NACIONAL"},
 # }
 CATALOGO_MANUAL = {}
 
@@ -180,10 +159,7 @@ REGLAS:
   Reconoce abreviaturas y errores ortográficos cuando el contexto lo permita.
 - Una guía puede tener varios motivos; una misma medida puede tener varios motivos.
 - NO mezcles barras cortas con faltantes. NO confundas cantidad despachada con cantidad reclamada.
-- Equivalencia autorizada: 1/4" y 6 mm son la misma medida. Cualquier otra equivalencia solo si está
-  en el catálogo entregado; si no, pendiente.
-- El campo "motivo" debe ser exactamente "Faltante", "Barra corta" o "Sobrante". La clasificación
-  oficial según la matriz la calcula la aplicación a partir de la procedencia y el área.
+- La equivalencia entre medidas (ej. 1/4" y 6 mm) solo si está en el catálogo entregado; si no, pendiente.
 - La procedencia y el área SOLO se toman del catálogo/matriz entregados. Si no hay catálogo
   o el producto no aparece, procedencia = "Pendiente de validación". No la deduzcas por la medida.
 - codigo_sap y producto: tómalos de la descripción impresa del ítem en la guía cuando aparezcan.
@@ -230,22 +206,6 @@ def normalizar_motivo(m) -> str:
     return str(m).strip()
 
 
-def clasificar(procedencia, area, motivo) -> str:
-    """Motivo oficial de la matriz del Excel según procedencia, área y tipo de motivo.
-    Devuelve "" si no hay datos suficientes y "-" si la matriz no contempla ese caso."""
-    p = sin_tildes(procedencia if procedencia is not None else "")
-    a = sin_tildes(area if area is not None else "")
-    if "import" in p:
-        perfil = MATRIZ_CLASIFICACION["IMPORTADO"]
-    elif "nacional" in p and "calidad" in a:
-        perfil = MATRIZ_CLASIFICACION["NACIONAL_CALIDAD"]
-    elif "nacional" in p and "logistica" in a:
-        perfil = MATRIZ_CLASIFICACION["NACIONAL_LOGISTICA"]
-    else:
-        return ""
-    return perfil.get(normalizar_motivo(motivo if motivo is not None else ""), "")
-
-
 def clave_medida(m) -> str:
     """Clave común: 6 mm, 6.0 mm, 1/4 y 1/4" dan la misma clave."""
     t = re.sub(r'[\s"”″“\']', "", str(m).lower()).replace(",", ".")
@@ -264,8 +224,7 @@ def normalizar_medida(m) -> str:
 def claves_de_texto(texto) -> set:
     t = str(texto).lower().replace(",", ".")
     claves = set()
-    # (?<![\d.])(?<!\d\s): evita tomar "1/4" dentro de 1.1/4" o 1 1/4"
-    for f in re.findall(r"(?<![\d.])(?<!\d\s)\d+\s*/\s*\d+", t):
+    for f in re.findall(r"\d+\s*/\s*\d+", t):
         claves.add(clave_medida(f))
     for n in re.findall(r"(\d+(?:\.\d+)?)\s*mm", t):
         claves.add(clave_medida(n + "mm"))
@@ -311,12 +270,8 @@ def completar_desde_catalogo(reclamos, cat) -> list:
     avisos = []
     filas = []
     if not cat.empty:
-        c_cod = buscar_col(cat, ["sap", "codigo", "cod"]) or buscar_col(cat, ["material"])
+        c_cod = buscar_col(cat, ["sap", "codigo"]) or buscar_col(cat, ["material"])
         c_prod = buscar_col(cat, ["producto", "descrip", "denominacion", "texto"])
-        if not c_prod:  # p. ej. columna "SKU_Material"
-            c_mat = buscar_col(cat, ["material"])
-            c_prod = c_mat if c_mat != c_cod else None
-        c_area = buscar_col(cat, ["area"])
         c_med = buscar_col(cat, ["medida", "diametro"])
         c_proc = buscar_col(cat, ["proced"])
         if c_cod:
@@ -333,7 +288,6 @@ def completar_desde_catalogo(reclamos, cat) -> list:
                     "cod": cod,
                     "producto": prod,
                     "procedencia": txt(f.get(c_proc)) if c_proc else "",
-                    "area": txt(f.get(c_area)) if c_area else "",
                     "claves": claves,
                 })
         else:
@@ -355,25 +309,10 @@ def completar_desde_catalogo(reclamos, cat) -> list:
         if not cand:
             cand = [x for x in filas if key in x["claves"]]
 
-        # Si ya se conoce la procedencia, solo se consideran materiales de esa procedencia
-        proc_r = "" if es_vacio(r.get("procedencia")) else sin_tildes(r["procedencia"]).strip()
-        if cand and proc_r:
-            mismas = [x for x in cand if sin_tildes(x["procedencia"]).strip() == proc_r]
-            if mismas:
-                cand = mismas
-            else:
-                avisos.append(
-                    f"Fila {i}: el catálogo no tiene la medida {r.get('medida')} con procedencia "
-                    f"{r.get('procedencia')}. Verifica la procedencia."
-                )
-
         elegido = None
         if cand:
             codigos = {x["cod"] for x in cand}
-            cand.sort(key=lambda x: (
-                -len(largos(x["producto"]) & ref),
-                not sin_tildes(x["producto"]).startswith("bc"),  # a igualdad, prefiere barras BC
-            ))
+            cand.sort(key=lambda x: -len(largos(x["producto"]) & ref))
             elegido = cand[0]
             if len(codigos) > 1:
                 avisos.append(
@@ -383,7 +322,7 @@ def completar_desde_catalogo(reclamos, cat) -> list:
         elif key in manual:
             m = manual[key]
             elegido = {"cod": m.get("cod", ""), "producto": m.get("producto", ""),
-                       "procedencia": m.get("procedencia", ""), "area": m.get("area", "")}
+                       "procedencia": m.get("procedencia", "")}
         else:
             avisos.append(
                 f"Fila {i}: la medida {r.get('medida')} no está en el catálogo. "
@@ -397,12 +336,6 @@ def completar_desde_catalogo(reclamos, cat) -> list:
                 r["producto"] = elegido["producto"]
             if es_vacio(r.get("procedencia")) and elegido["procedencia"]:
                 r["procedencia"] = elegido["procedencia"]
-            # El área la define el Excel para ese material (solo si coincide la procedencia)
-            if elegido.get("area") and (
-                sin_tildes(r.get("procedencia") or "").strip()
-                == sin_tildes(elegido["procedencia"]).strip()
-            ):
-                r["area"] = elegido["area"]
     return avisos
 
 
@@ -426,22 +359,16 @@ def procesar_resultado(res: dict, cat) -> dict:
                 "por regla configurada. Confírmalo."
             )
 
-    # 4. Área: la define el Excel por material. Si falta: IMPORTADO siempre es LOGÍSTICA;
-    #    en NACIONAL depende del material (CALIDAD o LOGÍSTICA), así que queda pendiente.
+    # 4. Área: copiar de otra fila con igual procedencia y motivo; si no, queda pendiente
     for r in reclamos:
         if es_vacio(r.get("area")):
-            if "import" in sin_tildes(r.get("procedencia") or ""):
-                r["area"] = "LOGÍSTICA"
-            else:
-                r["area"] = "Pendiente de validación"
-
-    # 4b. Casos que la matriz marca con "-"
-    for i, r in enumerate(reclamos, start=1):
-        if clasificar(r.get("procedencia"), r.get("area"), r.get("motivo")) == "-":
-            avisos.append(
-                f"Fila {i}: la matriz no contempla el motivo '{r.get('motivo')}' para material "
-                "NACIONAL de LOGÍSTICA. Revísalo."
-            )
+            vecinas = [
+                x["area"] for x in reclamos
+                if not es_vacio(x.get("area"))
+                and x.get("procedencia") == r.get("procedencia")
+                and x.get("motivo") == r.get("motivo")
+            ]
+            r["area"] = vecinas[0] if vecinas else "Pendiente de validación"
 
     # 5. Lo que no se pudo completar queda vacío y se avisa en Validación
     for i, r in enumerate(reclamos, start=1):
@@ -527,14 +454,9 @@ def construir_resumen(df: pd.DataFrame) -> pd.DataFrame:
         return pd.DataFrame()
     d["medida_oficial"] = d["medida"].apply(normalizar_medida)
     d["motivo"] = d["motivo"].apply(normalizar_motivo)
-    for c in ["procedencia", "area"]:
-        d[c] = d[c].fillna("")
-    d["clasificacion"] = d.apply(
-        lambda f: clasificar(f["procedencia"], f["area"], f["motivo"]), axis=1
-    )
 
     res = (
-        d.groupby(["medida_oficial", "procedencia", "area", "motivo", "clasificacion"], dropna=False)
+        d.groupby(["medida_oficial", "procedencia", "motivo"], dropna=False)
         .agg(
             Total=("cantidad_num", "sum"),
             Operación=(
@@ -546,8 +468,7 @@ def construir_resumen(df: pd.DataFrame) -> pd.DataFrame:
         .reset_index()
     )
     res.columns = [
-        "Medida", "Procedencia", "Área", "Motivo", "Clasificación",
-        "Cantidad total", "Operación", "Medidas en la guía",
+        "Medida", "Procedencia", "Motivo", "Cantidad total", "Operación", "Medidas en la guía",
     ]
     res["Cantidad total"] = res["Cantidad total"].astype(int)
 
@@ -555,7 +476,7 @@ def construir_resumen(df: pd.DataFrame) -> pd.DataFrame:
         return str(m).replace('"', "").replace("”", "").replace("″", "").strip()
 
     res["Comentario"] = res.apply(
-        lambda f: f'{f["Cantidad total"]} de {limpiar(f["Medida"])};', axis=1
+        lambda f: f'{f["Cantidad total"]} de {limpiar(f["Medida"])}', axis=1
     )
     return res
 
@@ -565,13 +486,9 @@ def generar_comentarios(resumen: pd.DataFrame) -> list:
     for _, f in resumen.iterrows():
         motivo = str(f["Motivo"])
         unidad = "barras cortas" if "corta" in motivo.lower() else "unidades"
-        clasif = str(f["Clasificación"] or "").strip()
-        motivo_oficial = clasif if clasif not in ("", "-") else motivo
-        area = str(f["Área"] or "").strip()
-        destino = f"del área de {area}" if area and "pendiente" not in area.lower() else "del área responsable"
         comentarios.append(
             f'Se identificaron {f["Cantidad total"]} {unidad} de {f["Medida"]}, '
-            f"correspondientes al motivo {motivo_oficial}, para revisión {destino};"
+            f"correspondientes al motivo {motivo}, para revisión del área responsable."
         )
     return comentarios
 
@@ -728,9 +645,7 @@ def historial_a_excel(historial) -> bytes:
                 "Fecha": dg.get("fecha", ""),
                 "Medida": f["Medida"],
                 "Procedencia": f["Procedencia"],
-                "Área": f["Área"],
                 "Motivo": f["Motivo"],
-                "Clasificación": f["Clasificación"],
                 "Cantidad total": f["Cantidad total"],
                 "Comentario": f["Comentario"],
             })
