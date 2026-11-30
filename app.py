@@ -17,9 +17,7 @@ from google.genai import types
 # ------------------------------------------------------------------
 # CONFIGURACIÓN
 # ------------------------------------------------------------------
-# Modelos en orden de preferencia. Si uno agota su cuota diaria o no existe, se prueba el siguiente.
-# Verifica los nombres y los límites gratuitos en https://ai.dev/rate-limit
-MODELOS = ["gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+MODELO = "gemini-4-hydrogen"  # verifica en Google AI Studio el modelo vigente
 MAX_REINTENTOS = 3
 MOTIVO_POR_DEFECTO = "Faltante"  # se usa cuando la guía no indica el motivo
 
@@ -388,8 +386,7 @@ def procesar_resultado(res: dict, cat) -> dict:
 # IA
 # ------------------------------------------------------------------
 def analizar_con_ia(archivo_bytes: bytes, mime: str, catalogo_txt: str) -> dict:
-    """Envía la guía al modelo. Reintenta errores temporales y, si un modelo agotó su cuota
-    diaria o no existe, prueba el siguiente de MODELOS."""
+    """Envía la guía al modelo con reintentos limitados ante errores temporales (503, 429...)."""
     client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
     contenido = [
         types.Part.from_bytes(data=archivo_bytes, mime_type=mime),
@@ -405,41 +402,21 @@ def analizar_con_ia(archivo_bytes: bytes, mime: str, catalogo_txt: str) -> dict:
         response_mime_type="application/json",
         temperature=0,
     )
-    detalles = []
-    solo_cuota = True  # True mientras todos los fallos sean cuota diaria o modelo inexistente
-    for modelo in MODELOS:
-        for intento in range(1, MAX_REINTENTOS + 1):
-            try:
-                resp = client.models.generate_content(model=modelo, contents=contenido, config=config)
-                datos = json.loads(resp.text)
-                datos["_modelo"] = modelo
-                return datos
-            except Exception as e:
-                msg = str(e).lower()
-                codigo = getattr(e, "code", None)
-                diaria = codigo == 429 and ("perday" in msg or "per day" in msg)
-                no_existe = codigo == 404 or "not_found" in msg
-                temporal = (
-                    codigo in (429, 500, 503, 504)
-                    or "503" in msg
-                    or isinstance(e, json.JSONDecodeError)
-                ) and not diaria
-                if temporal and intento < MAX_REINTENTOS:
-                    st.toast(f"El modelo {modelo} está ocupado. Reintentando ({intento}/{MAX_REINTENTOS - 1})…")
-                    time.sleep(5 * intento if codigo == 429 else 2 * intento)
-                    continue
-                if not (diaria or no_existe):
-                    solo_cuota = False
-                detalles.append(f"{modelo}: {str(e)[:150]}")
-                break  # pasa al siguiente modelo
-    if solo_cuota and detalles:
-        raise RuntimeError(
-            "Se agotó la cuota diaria gratuita de la IA en todos los modelos configurados. "
-            "Se renueva a medianoche (hora del Pacífico de EE. UU.), alrededor de las 3:00 a. m. en Perú. "
-            "Puedes esperar, usar una clave de otro proyecto de Google AI Studio, o activar "
-            "facturación en AI Studio (eso pasa a nivel de pago y puede generar costo)."
-        )
-    raise RuntimeError("No se pudo completar el análisis. Detalle: " + " | ".join(detalles))
+    ultimo_error = None
+    for intento in range(1, MAX_REINTENTOS + 1):
+        try:
+            resp = client.models.generate_content(model=MODELO, contents=contenido, config=config)
+            return json.loads(resp.text)
+        except Exception as e:
+            ultimo_error = e
+            codigo = getattr(e, "code", None)
+            temporal = codigo in (429, 500, 503, 504) or "503" in str(e)
+            if temporal and intento < MAX_REINTENTOS:
+                st.toast(f"El modelo está ocupado. Reintentando ({intento}/{MAX_REINTENTOS - 1})…")
+                time.sleep(2 * intento)
+                continue
+            break
+    raise RuntimeError(f"No se pudo completar el análisis: {ultimo_error}")
 
 
 # ------------------------------------------------------------------
@@ -690,12 +667,13 @@ with tab1:
     if st.button("Analizar guía", type="primary", disabled=archivo is None):
         try:
             with st.spinner("Analizando la guía con IA…"):
-                datos = analizar_con_ia(archivo.getvalue(), archivo.type, catalogo_txt)
-                modelo = datos.pop("_modelo", "")
-                resultado = procesar_resultado(datos, catalogo_df)
+                resultado = procesar_resultado(
+                    analizar_con_ia(archivo.getvalue(), archivo.type, catalogo_txt),
+                    catalogo_df,
+                )
             st.session_state["resultado"] = resultado
             st.session_state["actual_id"] = guardar_en_historial(resultado)
-            st.success(f"Análisis terminado (modelo: {modelo}). Revisa y valida los resultados.")
+            st.success("Análisis terminado. Revisa y valida los resultados.")
         except Exception as e:
             st.error(str(e))
 
