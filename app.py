@@ -642,8 +642,8 @@ def construir_resumen(df: pd.DataFrame) -> pd.DataFrame:
     def limpiar(m):
         return str(m).replace('"', "").replace("”", "").replace("″", "").strip()
 
-    res["Comentario"] = res.apply(
-        lambda f: f'{f["Cantidad total"]} de {limpiar(f["Medida"])}', axis=1
+   res["Comentario"] = res.apply(
+        lambda f: f'{f["Cantidad total"]} de {limpiar(f["Medida"])};', axis=1
     )
     res = res[["Medida", "Procedencia", "Motivo", "Reclamo oficial", "Cantidad total",
                "Operación", "Medidas en la guía", "Comentario"]]
