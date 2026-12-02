@@ -56,14 +56,14 @@ st.set_page_config(
 st.markdown(
     """
     <style>
-    .encabezado {background:#1F4E9C;color:white;padding:22px 28px;border-radius:10px;margin-bottom:18px;}
-    .encabezado h1 {color:white;margin:0;font-size:1.8rem;}
-    .encabezado p {margin:6px 0 0 0;color:#DCE6F5;}
-    h2, h3 {color:#1F4E9C;}
+    .encabezado {background:#0A1F44;color:white;padding:22px 28px;border-radius:10px;margin-bottom:18px;}
+    .encabezado h1 {color:#FFD100;margin:0;font-size:1.8rem;}
+    .encabezado p {margin:6px 0 0 0;color:#FFF3B0;}
+    h2, h3 {color:#C8102E;}
     .stTabs [data-baseweb="tab"] {font-weight:600;font-size:1.05rem;}
     </style>
     <div class="encabezado">
-      <h1>Asistente IA – Gestión de Reclamos SIDERPERÚ</h1>
+      <h1>Asistente – Gestión de Reclamos SIDERPERÚ</h1>
       <p>Carga una guía de remisión y obtén los reclamos clasificados, las cantidades
       calculadas y comentarios listos para copiar. Es una herramienta de apoyo:
       el analista siempre valida el resultado.</p>
