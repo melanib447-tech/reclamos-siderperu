@@ -642,9 +642,12 @@ def construir_resumen(df: pd.DataFrame) -> pd.DataFrame:
     def limpiar(m):
         return str(m).replace('"', "").replace("”", "").replace("″", "").strip()
 
-   res["Comentario"] = res.apply(
+    res["Comentario"] = res.apply(
         lambda f: f'{f["Cantidad total"]} de {limpiar(f["Medida"])};', axis=1
     )
+```[cite: 2]
+
+Revisa también que no hayas mezclado **tabulaciones (`Tab`)** con **espacios** en esa parte del archivo. Si quieres, pégame desde `def construir_resumen(df):` hasta `return res` y te lo reviso al toque.
     res = res[["Medida", "Procedencia", "Motivo", "Reclamo oficial", "Cantidad total",
                "Operación", "Medidas en la guía", "Comentario"]]
     if not res["Reclamo oficial"].astype(str).str.strip().any():
