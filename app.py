@@ -1,4 +1,5 @@
 import base64
+import urllib.request
 import copy
 import hmac
 import io
@@ -842,8 +843,70 @@ def mostrar_resultado(res: dict, clave: str, editable: bool = True):
 
 
 # ------------------------------------------------------------------
-# HISTORIAL (solo resultados; nunca se guardan los PDF ni las imágenes)
+# HISTORIAL PERSISTENTE
 # ------------------------------------------------------------------
+ARCHIVO_HISTORIAL_LOCAL = "historial_reclamos.json"
+
+
+def cargar_historial_persistente() -> list:
+    gist_id = st.secrets.get("GIST_ID", "")
+    token = st.secrets.get("GITHUB_TOKEN", "")
+    if gist_id and token:
+        try:
+            req = urllib.request.Request(
+                f"https://api.github.com/gists/{gist_id}",
+                headers={
+                    "Authorization": f"token {token}",
+                    "Accept": "application/vnd.github.v3+json",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                contenido = data["files"]["historial_reclamos.json"]["content"]
+                return json.loads(contenido)
+        except Exception:
+            pass
+    try:
+        with open(ARCHIVO_HISTORIAL_LOCAL, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return []
+
+
+def guardar_historial_persistente(historial: list):
+    texto = json.dumps(historial, ensure_ascii=False, indent=2)
+    try:
+        with open(ARCHIVO_HISTORIAL_LOCAL, "w", encoding="utf-8") as f:
+            f.write(texto)
+    except Exception:
+        pass
+
+    gist_id = st.secrets.get("GIST_ID", "")
+    token = st.secrets.get("GITHUB_TOKEN", "")
+    if gist_id and token:
+        try:
+            payload = json.dumps({
+                "files": {"historial_reclamos.json": {"content": texto}}
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                f"https://api.github.com/gists/{gist_id}",
+                data=payload,
+                method="PATCH",
+                headers={
+                    "Authorization": f"token {token}",
+                    "Accept": "application/vnd.github.v3+json",
+                    "Content-Type": "application/json",
+                },
+            )
+            urllib.request.urlopen(req, timeout=10)
+        except Exception:
+            pass
+
+
+if "historial" not in st.session_state:
+    st.session_state["historial"] = cargar_historial_persistente()
+
+
 def guardar_en_historial(res: dict) -> str:
     dg = res.get("datos_generales", {})
     numero = str(dg.get("numero_guia") or "").strip()
@@ -857,11 +920,12 @@ def guardar_en_historial(res: dict) -> str:
         "fecha": str(dg.get("fecha") or ""),
         "resultado": copy.deepcopy(res),
     }
-    if numero:  # si la misma guía se analiza otra vez, se reemplaza para no duplicar
+    if numero:
         st.session_state["historial"] = [
             h for h in st.session_state["historial"] if h["numero_guia"] != numero
         ]
     st.session_state["historial"].insert(0, nuevo)
+    guardar_historial_persistente(st.session_state["historial"])
     return nuevo["id"]
 
 
@@ -871,19 +935,6 @@ def abrir_historial(id_):
             st.session_state["resultado"] = copy.deepcopy(h["resultado"])
             st.session_state["actual_id"] = id_
             st.toast("Guía cargada. Ve a la pestaña «Analizar guía» para verla y editarla.")
-
-
-def borrar_del_historial(id_):
-    st.session_state["historial"] = [h for h in st.session_state["historial"] if h["id"] != id_]
-    if st.session_state.get("actual_id") == id_:
-        st.session_state.pop("resultado", None)
-        st.session_state.pop("actual_id", None)
-
-
-def vaciar_historial():
-    st.session_state["historial"] = []
-    st.session_state.pop("resultado", None)
-    st.session_state.pop("actual_id", None)
 
 
 def normalizar_busqueda(t) -> str:
@@ -917,7 +968,6 @@ def historial_a_excel(historial) -> bytes:
     with pd.ExcelWriter(salida, engine="openpyxl") as w:
         pd.DataFrame(filas).to_excel(w, index=False, sheet_name="Historial")
     return salida.getvalue()
-
 
 # ------------------------------------------------------------------
 # PESTAÑAS
