@@ -669,12 +669,16 @@ def generar_comentarios(resumen: pd.DataFrame) -> list:
 # PANTALLAS REUTILIZABLES
 # ------------------------------------------------------------------
 def mostrar_vista_previa(archivo):
+    st.markdown("**Vista previa de la guía:**")
     if archivo.type == "application/pdf":
         try:
-            st.pdf(archivo.getvalue(), height=520)
+            import fitz  # PyMuPDF
+            doc = fitz.open(stream=archivo.getvalue(), filetype="pdf")
+            pagina = doc.load_page(0)  # Primera página de la guía
+            pix = pagina.get_pixmap(dpi=150)
+            st.image(pix.tobytes("png"), width="stretch")
         except Exception:
-            st.info("No se pudo mostrar la vista previa del PDF en este navegador, "
-                    "pero el archivo se puede analizar igual.")
+            st.info("PDF cargado correctamente (instala 'pymupdf' en requirements.txt para verlo como imagen).")
     else:
         st.image(archivo, width="stretch")
 
