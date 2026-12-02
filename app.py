@@ -20,7 +20,8 @@ from google.genai import types
 # Modelo que analiza las guías. Se deja uno solo para que la lectura sea siempre la misma.
 # (Si algún día agregas otro, la app lo usará solo cuando este agote su cuota diaria.)
 MODELOS = ["gemini-4-hydrogen"]
-MAX_REINTENTOS = 3
+MAX_REINTENTOS = 5                 # intentos por modelo ante alta demanda (503) o límite por minuto
+ESPERAS = [5, 10, 20, 30]          # segundos de espera entre intentos (suman ~65 s)
 MOTIVO_POR_DEFECTO = "Faltante"  # se usa cuando la guía no indica el motivo
 
 # Equivalencias de medidas AUTORIZADAS (clave sin espacios ni comillas, en minúsculas)
@@ -42,7 +43,7 @@ MOTIVOS_EQUIV = {
 # }
 CATALOGO_MANUAL = {}
 
-COLUMNAS = ["codigo_sap", "producto", "medida", "procedencia", "motivo", "cantidad", "area", "origen"]
+COLUMNAS = ["codigo_sap", "producto", "medida", "procedencia", "motivo", "reclamo_oficial", "lote", "paquete", "cantidad", "area", "origen"]
 VACIOS = ("", "pendiente de validación", "pendiente de validacion", "no identificado", "nan", "none")
 HUSO_PERU = timezone(timedelta(hours=-5))
 
@@ -159,20 +160,40 @@ REGLAS:
   Reconoce abreviaturas y errores ortográficos cuando el contexto lo permita.
 - Una guía puede tener varios motivos; una misma medida puede tener varios motivos.
 - NO mezcles barras cortas con faltantes. NO confundas cantidad despachada con cantidad reclamada.
-- La equivalencia entre medidas (ej. 1/4" y 6 mm) solo si está en el catálogo entregado; si no, pendiente.
-- La procedencia y el área SOLO se toman del catálogo/matriz entregados. Si no hay catálogo
-  o el producto no aparece, procedencia = "Pendiente de validación". No la deduzcas por la medida.
+- Escribe la medida tal como aparece en el documento (no conviertas entre pulgadas y milímetros).
+- NO determines la procedencia ni el área: déjalas como "Pendiente de validación"; el sistema las
+  completa después desde el catálogo oficial.
 - codigo_sap y producto: tómalos de la descripción impresa del ítem en la guía cuando aparezcan.
 - Si una anotación es ilegible, no la completes: agrégala a "pendientes" pidiendo revisión humana.
 - Si hay datos contradictorios, agrégalos a "advertencias".
 - Nunca afirmes que un reclamo fue aprobado o solucionado.
 
+TABLAS MANUSCRITAS DE RECLAMO (MUY IMPORTANTE):
+- Los reclamos suelen escribirse a mano debajo de los ítems impresos, como una tabla con columnas
+  como LOTE | PQTE | FALTANTE | MEDIDA (a veces MOCHAS u otro motivo en lugar de FALTANTE).
+- PQTE es el NÚMERO DE PAQUETE (un identificador). NUNCA es una cantidad: no lo uses como cantidad ni lo sumes.
+- La cantidad reclamada es el número escrito en la columna del motivo (FALTANTE, MOCHAS, SOBRANTE...), no en PQTE.
+- Cada fila manuscrita es un reclamo distinto y tiene SU PROPIA medida. No asumas que todas las filas
+  tienen la misma medida: lee la columna MEDIDA fila por fila. Si una fila no repite la medida, usa la de la fila anterior.
+- Devuelve UNA fila en "reclamos" por cada fila manuscrita, con su lote, su paquete (PQTE),
+  su cantidad (la columna del motivo) y su medida. No omitas filas ni las resumas.
+- Una guía puede reclamar varias medidas distintas. No reduzcas todo a una sola medida.
+- El código SAP y el producto de cada fila son los del ítem IMPRESO cuya descripción contiene esa medida.
+- Las columnas impresas UNID., P.PEDIDO y P.DESPACHADO son lo despachado, NO lo reclamado.
+- Si una medida manuscrita es dudosa (por ejemplo "Y2", que podría ser 1/2), elige la más probable
+  según los ítems impresos de la guía y agrégalo a "advertencias".
+- Copia los dígitos del lote tal como los ves; si dudas de alguno, agrégalo a "advertencias".
+
 Responde ÚNICAMENTE con JSON válido con esta forma:
 {
   "datos_generales": {"numero_guia": "", "doc_sap": "", "cliente": "", "fecha": ""},
+  "items_guia": [
+    {"codigo_sap": "código impreso del ítem", "descripcion": "descripción impresa del ítem"}
+  ],
   "reclamos": [
     {"codigo_sap": "", "producto": "", "medida": "", "procedencia": "", "motivo": "",
-     "cantidad": 0, "area": "", "origen": "texto exacto de la observación de donde sale"}
+     "lote": "", "paquete": "", "cantidad": 0, "area": "",
+     "origen": "texto de la fila manuscrita con LOTE, PQTE, cantidad y MEDIDA tal como se lee"}
   ],
   "pendientes": ["..."],
   "advertencias": ["..."]
@@ -227,9 +248,11 @@ def claves_de_texto(texto) -> set:
     for f in re.findall(r"\d+\s*/\s*\d+", t):
         claves.add(clave_medida(f))
     for n in re.findall(r"(\d+(?:\.\d+)?)\s*mm", t):
-        claves.add(clave_medida(n + "mm"))
+        if float(n) < 100:
+            claves.add(clave_medida(n + "mm"))
     for n in re.findall(r"[ø⌀]\s*(\d+(?:\.\d+)?)", t):
-        claves.add(clave_medida(n + "mm"))
+        if float(n) < 100:
+            claves.add(clave_medida(n + "mm"))
     return claves
 
 
@@ -266,76 +289,203 @@ def cargar_catalogo(archivo) -> pd.DataFrame:
         return pd.DataFrame()
 
 
-def completar_desde_catalogo(reclamos, cat) -> list:
-    avisos = []
-    filas = []
-    if not cat.empty:
-        c_cod = buscar_col(cat, ["sap", "codigo"]) or buscar_col(cat, ["material"])
-        c_prod = buscar_col(cat, ["producto", "descrip", "denominacion", "texto"])
-        c_med = buscar_col(cat, ["medida", "diametro"])
-        c_proc = buscar_col(cat, ["proced"])
-        if c_cod:
-            for _, f in cat.iterrows():
-                cod = txt(f.get(c_cod))
-                if es_vacio(cod):
-                    continue
-                prod = txt(f.get(c_prod)) if c_prod else ""
-                med = txt(f.get(c_med)) if c_med else ""
-                claves = claves_de_texto(f"{med} {prod}")
-                if med:
-                    claves.add(clave_medida(med))
-                filas.append({
-                    "cod": cod,
-                    "producto": prod,
-                    "procedencia": txt(f.get(c_proc)) if c_proc else "",
-                    "claves": claves,
-                })
-        else:
-            avisos.append("No encontré la columna del código SAP en el catálogo.")
-    else:
-        avisos.append("No se cargó el catálogo (o no se pudo leer).")
+def _col(df, palabras, excluir=()):
+    """Primera columna cuyo nombre (sin tildes ni mayúsculas) contiene alguna de las palabras."""
+    for col in df.columns:
+        if col in excluir:
+            continue
+        if any(p in sin_tildes(col) for p in palabras):
+            return col
+    return None
 
+
+def detectar_columnas(cat: pd.DataFrame) -> dict:
+    """Detecta qué columna del catálogo es el código, el producto, la procedencia, el área
+    y la denominación oficial del reclamo por motivo (Motivo por faltante / barra corta / sobrante)."""
+    if cat.empty:
+        return {}
+    c_cod = _col(cat, ["sap", "codigo", "cod_", "cod "]) or _col(cat, ["sku"])
+    excl = (c_cod,) if c_cod else ()
+
+    def motivo_col(*claves):
+        for c in cat.columns:
+            n = sin_tildes(c)
+            if "motivo" in n and any(k in n for k in claves):
+                return c
+        return None
+
+    return {
+        "cod": c_cod,
+        "producto": _col(cat, ["material", "producto", "descrip", "denominacion", "texto"], excl),
+        "procedencia": _col(cat, ["proced"], excl),
+        "area": _col(cat, ["area"], excl),
+        "medida": _col(cat, ["medida", "diametro"], excl),
+        "Faltante": motivo_col("falt"),
+        "Barra corta": motivo_col("barra", "corta"),
+        "Sobrante": motivo_col("sobr"),
+    }
+
+
+def norm_cod(v) -> str:
+    return re.sub(r"\.0+$", "", txt(v))
+
+
+def filas_catalogo(cat: pd.DataFrame) -> list:
+    cols = detectar_columnas(cat)
+    if not cols.get("cod"):
+        return []
+    filas, vistos = [], set()
+    for _, f in cat.iterrows():
+        cod = norm_cod(f.get(cols["cod"]))
+        if es_vacio(cod) or cod in vistos:
+            continue
+        vistos.add(cod)
+
+        def dato(clave):
+            return txt(f.get(cols[clave])) if cols.get(clave) else ""
+
+        prod, med = dato("producto"), dato("medida")
+        claves = claves_de_texto(f"{med} {prod}")
+        if med:
+            claves.add(clave_medida(med))
+        filas.append({
+            "cod": cod,
+            "producto": prod,
+            "procedencia": dato("procedencia"),
+            "area": dato("area"),
+            "oficiales": {m: dato(m) for m in ("Faltante", "Barra corta", "Sobrante")},
+            "claves": claves,
+        })
+    return filas
+
+
+def completar_desde_catalogo(reclamos, cat) -> list:
+    """Completa producto, procedencia, área y denominación oficial del reclamo desde el catálogo.
+    La búsqueda se hace en Python (exacta por código), no con la IA."""
+    if cat.empty:
+        return ["No se cargó el catálogo (o no se pudo leer): procedencia, área y denominación oficial quedan pendientes."]
+    filas = filas_catalogo(cat)
+    if not filas:
+        return ["No encontré la columna del código (SKU o SAP) en el catálogo."]
+    por_cod = {x["cod"]: x for x in filas}
     manual = {clave_medida(k): v for k, v in CATALOGO_MANUAL.items()}
+
     ref = set()
     for r in reclamos:
         if not es_vacio(r.get("producto")):
             ref |= largos(r["producto"])
 
+    avisos, sin_catalogo = [], {}
+    for i, r in enumerate(reclamos, start=1):
+        fila = None
+        cod = norm_cod(r.get("codigo_sap")) if not es_vacio(r.get("codigo_sap")) else ""
+        if cod:
+            fila = por_cod.get(cod)
+            if fila is None:
+                sin_catalogo.setdefault(f"el código {cod}", []).append(i)
+        else:
+            key = clave_medida(r.get("medida", ""))
+            cand = [x for x in filas if key in x["claves"]]
+            if cand:
+                cand.sort(key=lambda x: -len(largos(x["producto"]) & ref))
+                fila = cand[0]
+                codigos = {x["cod"] for x in cand}
+                if len(codigos) > 1:
+                    avisos.append(
+                        f"Fila {i}: la medida {r.get('medida')} tiene varios códigos en el catálogo "
+                        f"({', '.join(sorted(codigos))}). Se asignó {fila['cod']}; verifícalo."
+                    )
+            elif key in manual:
+                m = manual[key]
+                r["codigo_sap"] = m.get("cod", "")
+                if es_vacio(r.get("producto")):
+                    r["producto"] = m.get("producto", "")
+                if es_vacio(r.get("procedencia")):
+                    r["procedencia"] = m.get("procedencia", "")
+            else:
+                sin_catalogo.setdefault(f"la medida {r.get('medida')}", []).append(i)
+
+        if fila:
+            if es_vacio(r.get("codigo_sap")):
+                r["codigo_sap"] = fila["cod"]
+            if fila["producto"]:
+                r["producto"] = fila["producto"]
+            if fila["procedencia"]:
+                r["procedencia"] = fila["procedencia"]
+            if fila["area"]:
+                r["area"] = fila["area"]
+            r["reclamo_oficial"] = fila["oficiales"].get(r.get("motivo"), "")
+
+    for que, filas_n in sin_catalogo.items():
+        avisos.append(
+            f"{que[0].upper() + que[1:]} no está en el catálogo (filas {', '.join(map(str, filas_n))}): "
+            "procedencia, área y denominación oficial quedan pendientes."
+        )
+    return avisos
+
+
+def asignar_por_items(reclamos, items) -> list:
+    """Cada reclamo toma el código y producto del ítem IMPRESO de la guía cuya descripción
+    contiene su medida (con las equivalencias, ej. 6 mm = 1/4")."""
+    lista = []
+    for it in items or []:
+        if not isinstance(it, dict):
+            continue
+        cod = str(it.get("codigo_sap") or "").strip()
+        desc = str(it.get("descripcion") or "").strip()
+        if cod and desc:
+            lista.append({"cod": cod, "desc": desc, "claves": claves_de_texto(desc)})
+    if not lista:
+        return []
+    avisos = []
     for i, r in enumerate(reclamos, start=1):
         key = clave_medida(r.get("medida", ""))
-        cand = []
-        if not es_vacio(r.get("codigo_sap")):
-            cand = [x for x in filas if x["cod"] == str(r["codigo_sap"]).strip()]
-        if not cand:
-            cand = [x for x in filas if key in x["claves"]]
-
-        elegido = None
-        if cand:
-            codigos = {x["cod"] for x in cand}
-            cand.sort(key=lambda x: -len(largos(x["producto"]) & ref))
-            elegido = cand[0]
-            if len(codigos) > 1:
-                avisos.append(
-                    f"Fila {i}: la medida {r.get('medida')} tiene varios códigos en el catálogo "
-                    f"({', '.join(sorted(codigos))}). Se asignó {elegido['cod']}; verifícalo."
-                )
-        elif key in manual:
-            m = manual[key]
-            elegido = {"cod": m.get("cod", ""), "producto": m.get("producto", ""),
-                       "procedencia": m.get("procedencia", "")}
+        cand = [x for x in lista if key in x["claves"]]
+        codigos = {x["cod"] for x in cand}
+        if len(codigos) == 1:
+            x = cand[0]
+            if str(r.get("codigo_sap") or "").strip() != x["cod"]:
+                if not es_vacio(r.get("codigo_sap")):
+                    avisos.append(
+                        f"Fila {i}: se corrigió el código a {x['cod']} porque la medida "
+                        f"{r.get('medida')} corresponde a ese ítem de la guía."
+                    )
+                r["codigo_sap"] = x["cod"]
+                r["producto"] = x["desc"]
+            elif es_vacio(r.get("producto")):
+                r["producto"] = x["desc"]
+        elif len(codigos) > 1:
+            avisos.append(
+                f"Fila {i}: la medida {r.get('medida')} coincide con varios ítems de la guía "
+                f"({', '.join(sorted(codigos))}). Verifica el código."
+            )
         else:
             avisos.append(
-                f"Fila {i}: la medida {r.get('medida')} no está en el catálogo. "
-                "Agrégala al Excel o a CATALOGO_MANUAL en app.py."
+                f"Fila {i}: la medida {r.get('medida')} no coincide con ningún ítem impreso de la guía. "
+                "Verifica la medida."
             )
+    return avisos
 
-        if elegido:
-            if es_vacio(r.get("codigo_sap")) and elegido["cod"]:
-                r["codigo_sap"] = elegido["cod"]
-            if es_vacio(r.get("producto")) and elegido["producto"]:
-                r["producto"] = elegido["producto"]
-            if es_vacio(r.get("procedencia")) and elegido["procedencia"]:
-                r["procedencia"] = elegido["procedencia"]
+
+def _numero(v) -> str:
+    try:
+        f = float(v)
+        return str(int(f)) if f == int(f) else str(f)
+    except (TypeError, ValueError):
+        return re.sub(r"\D", "", str(v if v is not None else ""))
+
+
+def revisar_paquetes(reclamos) -> list:
+    """Avisa si la cantidad es igual al número de paquete (posible confusión PQTE = cantidad)."""
+    avisos = []
+    for i, r in enumerate(reclamos, start=1):
+        paq = re.sub(r"\D", "", str(r.get("paquete") or ""))
+        cant = _numero(r.get("cantidad"))
+        if paq and cant and paq == cant:
+            avisos.append(
+                f"Fila {i}: la cantidad ({cant}) es igual al número de paquete (PQTE). "
+                "Verifica que no se haya tomado el paquete como cantidad."
+            )
     return avisos
 
 
@@ -347,8 +497,9 @@ def procesar_resultado(res: dict, cat) -> dict:
     for r in reclamos:
         r["motivo"] = normalizar_motivo(r.get("motivo", ""))
 
-    # 2. Código, producto y procedencia desde el catálogo
-    avisos += completar_desde_catalogo(reclamos, cat)
+    # 2. Código y producto según la medida (ítems impresos) y revisión de paquetes
+    avisos += asignar_por_items(reclamos, res.get("items_guia", []))
+    avisos += revisar_paquetes(reclamos)
 
     # 3. Motivo por defecto si la guía no lo indica
     for i, r in enumerate(reclamos, start=1):
@@ -359,7 +510,10 @@ def procesar_resultado(res: dict, cat) -> dict:
                 "por regla configurada. Confírmalo."
             )
 
-    # 4. Área: copiar de otra fila con igual procedencia y motivo; si no, queda pendiente
+    # 4. Procedencia, área y denominación oficial desde el catálogo
+    avisos += completar_desde_catalogo(reclamos, cat)
+
+    # 5. Área: si el catálogo no la tiene, copiar de otra fila con igual procedencia y motivo
     for r in reclamos:
         if es_vacio(r.get("area")):
             vecinas = [
@@ -370,8 +524,9 @@ def procesar_resultado(res: dict, cat) -> dict:
             ]
             r["area"] = vecinas[0] if vecinas else "Pendiente de validación"
 
-    # 5. Lo que no se pudo completar queda vacío y se avisa en Validación
+    # 6. Lo que no se pudo completar queda vacío y se avisa en Validación
     for i, r in enumerate(reclamos, start=1):
+        r.setdefault("reclamo_oficial", "")
         faltan = []
         for campo in ["codigo_sap", "producto", "procedencia"]:
             if es_vacio(r.get(campo)):
@@ -387,26 +542,22 @@ def procesar_resultado(res: dict, cat) -> dict:
 # ------------------------------------------------------------------
 # IA
 # ------------------------------------------------------------------
-def analizar_con_ia(archivo_bytes: bytes, mime: str, catalogo_txt: str) -> dict:
-    """Envía la guía al modelo. Reintenta errores temporales y, si un modelo agotó su cuota
-    diaria o no existe, prueba el siguiente de MODELOS."""
+def analizar_con_ia(archivo_bytes: bytes, mime: str) -> dict:
+    """Envía la guía al modelo. Ante alta demanda (503) o límite por minuto espera y reintenta
+    varias veces. Si un modelo agota su cuota diaria o no existe, prueba el siguiente de MODELOS."""
     client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
     contenido = [
         types.Part.from_bytes(data=archivo_bytes, mime_type=mime),
         "Analiza esta guía de remisión.",
     ]
-    if catalogo_txt:
-        contenido.append(
-            "CATÁLOGO / MATRIZ OFICIAL (única fuente para procedencia, área y equivalencias):\n"
-            + catalogo_txt
-        )
     config = types.GenerateContentConfig(
         system_instruction=SYSTEM_PROMPT,
         response_mime_type="application/json",
         temperature=0,
     )
     detalles = []
-    solo_cuota = True  # True mientras todos los fallos sean cuota diaria o modelo inexistente
+    hubo_sobrecarga = hubo_diaria = False
+    solo_temporal = True  # True mientras todos los fallos sean sobrecarga, cuota diaria o modelo inexistente
     for modelo in MODELOS:
         for intento in range(1, MAX_REINTENTOS + 1):
             try:
@@ -419,20 +570,32 @@ def analizar_con_ia(archivo_bytes: bytes, mime: str, catalogo_txt: str) -> dict:
                 codigo = getattr(e, "code", None)
                 diaria = codigo == 429 and ("perday" in msg or "per day" in msg)
                 no_existe = codigo == 404 or "not_found" in msg
-                temporal = (
-                    codigo in (429, 500, 503, 504)
-                    or "503" in msg
-                    or isinstance(e, json.JSONDecodeError)
-                ) and not diaria
+                sobrecarga = (
+                    codigo in (500, 503, 504) or "503" in msg
+                    or "unavailable" in msg or "overloaded" in msg
+                )
+                temporal = (codigo == 429 or sobrecarga or isinstance(e, json.JSONDecodeError)) and not diaria
                 if temporal and intento < MAX_REINTENTOS:
-                    st.toast(f"El modelo {modelo} está ocupado. Reintentando ({intento}/{MAX_REINTENTOS - 1})…")
-                    time.sleep(5 * intento if codigo == 429 else 2 * intento)
+                    espera = ESPERAS[min(intento - 1, len(ESPERAS) - 1)]
+                    st.toast(
+                        f"Google tiene alta demanda en este momento. Reintentando en {espera} s "
+                        f"(intento {intento + 1} de {MAX_REINTENTOS})…"
+                    )
+                    time.sleep(espera)
                     continue
-                if not (diaria or no_existe):
-                    solo_cuota = False
+                hubo_sobrecarga = hubo_sobrecarga or sobrecarga
+                hubo_diaria = hubo_diaria or diaria
+                if not (diaria or no_existe or sobrecarga):
+                    solo_temporal = False
                 detalles.append(f"{modelo}: {str(e)[:150]}")
                 break  # pasa al siguiente modelo
-    if solo_cuota and detalles:
+    if solo_temporal and detalles and hubo_sobrecarga:
+        raise RuntimeError(
+            "Google tiene alta demanda en este momento y el modelo no respondió después de varios "
+            "intentos. Es un problema temporal de Google, no de tu archivo: tu guía y tu catálogo "
+            "siguen cargados. Espera uno o dos minutos y pulsa «Analizar guía» otra vez."
+        )
+    if solo_temporal and detalles and hubo_diaria:
         raise RuntimeError(
             "Se agotó el límite diario gratuito de la IA (límite de solicitudes por día de Google). "
             "Se renueva a medianoche, hora del Pacífico de EE. UU. (alrededor de las 3:00 a. m. en Perú). "
@@ -452,6 +615,8 @@ def construir_resumen(df: pd.DataFrame) -> pd.DataFrame:
     d = d.dropna(subset=["cantidad_num"])
     if d.empty:
         return pd.DataFrame()
+    if "reclamo_oficial" not in d.columns:
+        d["reclamo_oficial"] = ""
     d["medida_oficial"] = d["medida"].apply(normalizar_medida)
     d["motivo"] = d["motivo"].apply(normalizar_motivo)
 
@@ -464,11 +629,13 @@ def construir_resumen(df: pd.DataFrame) -> pd.DataFrame:
                 lambda s: " + ".join(str(int(x)) for x in s) + f" = {int(s.sum())}",
             ),
             Original=("medida", lambda s: ", ".join(sorted(set(map(str, s))))),
+            Oficial=("reclamo_oficial", lambda s: next((str(x).strip() for x in s if not es_vacio(x)), "")),
         )
         .reset_index()
     )
     res.columns = [
-        "Medida", "Procedencia", "Motivo", "Cantidad total", "Operación", "Medidas en la guía",
+        "Medida", "Procedencia", "Motivo", "Cantidad total", "Operación",
+        "Medidas en la guía", "Reclamo oficial",
     ]
     res["Cantidad total"] = res["Cantidad total"].astype(int)
 
@@ -478,14 +645,19 @@ def construir_resumen(df: pd.DataFrame) -> pd.DataFrame:
     res["Comentario"] = res.apply(
         lambda f: f'{f["Cantidad total"]} de {limpiar(f["Medida"])}', axis=1
     )
+    res = res[["Medida", "Procedencia", "Motivo", "Reclamo oficial", "Cantidad total",
+               "Operación", "Medidas en la guía", "Comentario"]]
+    if not res["Reclamo oficial"].astype(str).str.strip().any():
+        res = res.drop(columns=["Reclamo oficial"])  # el catálogo no trae denominación oficial
     return res
 
 
 def generar_comentarios(resumen: pd.DataFrame) -> list:
     comentarios = []
     for _, f in resumen.iterrows():
-        motivo = str(f["Motivo"])
-        unidad = "barras cortas" if "corta" in motivo.lower() else "unidades"
+        oficial = str(f.get("Reclamo oficial", "") or "").strip()
+        motivo = oficial or str(f["Motivo"])
+        unidad = "barras cortas" if "corta" in str(f["Motivo"]).lower() else "unidades"
         comentarios.append(
             f'Se identificaron {f["Cantidad total"]} {unidad} de {f["Medida"]}, '
             f"correspondientes al motivo {motivo}, para revisión del área responsable."
@@ -498,11 +670,11 @@ def generar_comentarios(resumen: pd.DataFrame) -> list:
 # ------------------------------------------------------------------
 def mostrar_vista_previa(archivo):
     if archivo.type == "application/pdf":
-        b64 = base64.b64encode(archivo.getvalue()).decode()
-        st.markdown(
-            f'<iframe src="data:application/pdf;base64,{b64}" width="100%" height="520"></iframe>',
-            unsafe_allow_html=True,
-        )
+        try:
+            st.pdf(archivo.getvalue(), height=520)
+        except Exception:
+            st.info("No se pudo mostrar la vista previa del PDF en este navegador, "
+                    "pero el archivo se puede analizar igual.")
     else:
         st.image(archivo, width="stretch")
 
@@ -646,6 +818,7 @@ def historial_a_excel(historial) -> bytes:
                 "Medida": f["Medida"],
                 "Procedencia": f["Procedencia"],
                 "Motivo": f["Motivo"],
+                "Reclamo oficial": f.get("Reclamo oficial", ""),
                 "Cantidad total": f["Cantidad total"],
                 "Comentario": f["Comentario"],
             })
@@ -674,12 +847,19 @@ with tab1:
             type=["csv", "xlsx"],
         )
         catalogo_df = cargar_catalogo(cat)
-        catalogo_txt = catalogo_df.to_csv(index=False) if not catalogo_df.empty else ""
         if cat:
+            cols_cat = detectar_columnas(catalogo_df)
             st.caption(
                 f"Catálogo leído: {len(catalogo_df)} filas. "
                 f"Columnas: {', '.join(map(str, catalogo_df.columns))}"
             )
+            if not cols_cat.get("cod"):
+                st.warning("No encontré la columna del código (SKU o SAP) en el catálogo.")
+            else:
+                st.caption(
+                    f"Se usará → código: {cols_cat['cod']} · producto: {cols_cat.get('producto') or '—'} · "
+                    f"procedencia: {cols_cat.get('procedencia') or '—'} · área: {cols_cat.get('area') or '—'}"
+                )
         if archivo:
             st.success(f"Archivo cargado: {archivo.name}")
     with col_b:
@@ -690,9 +870,14 @@ with tab1:
     if st.button("Analizar guía", type="primary", disabled=archivo is None):
         try:
             with st.spinner("Analizando la guía con IA…"):
-                datos = analizar_con_ia(archivo.getvalue(), archivo.type, catalogo_txt)
+                datos = analizar_con_ia(archivo.getvalue(), archivo.type)
                 modelo = datos.pop("_modelo", "")
                 resultado = procesar_resultado(datos, catalogo_df)
+                if modelo and modelo != MODELOS[0]:
+                    resultado.setdefault("advertencias", []).append(
+                        f"Esta guía se analizó con el modelo de respaldo {modelo}, que puede leer peor "
+                        "la letra manuscrita. Revisa todos los datos con más cuidado."
+                    )
             st.session_state["resultado"] = resultado
             st.session_state["actual_id"] = guardar_en_historial(resultado)
             st.success(f"Análisis terminado (modelo: {modelo}). Revisa y valida los resultados.")

@@ -1,4 +1,4 @@
-streamlit
+streamlit[pdf]
 google-genai
 pandas
 openpyxl
