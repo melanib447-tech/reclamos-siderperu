@@ -55,78 +55,14 @@ st.set_page_config(
 st.markdown(
     """
     <style>
-    /* Fondo general Antracita */
-    .stApp {
-        background-color: #26292B;
-        color: #F3F4F6;
-    }
-
-    /* Encabezado Rojo SIDERPERÚ con acento Oro */
-    .encabezado {
-        background: linear-gradient(135deg, #B81D24 0%, #8E141A 100%);
-        color: white;
-        padding: 22px 28px;
-        border-radius: 10px;
-        margin-bottom: 18px;
-        border-bottom: 4px solid #E5A93B;
-    }
-    .encabezado h1 {
-        color: white;
-        margin: 0;
-        font-size: 1.8rem;
-    }
-    .encabezado h1 span {
-        color: #F2B632;
-    }
-    .encabezado p {
-        margin: 6px 0 0 0;
-        color: #F5E6E6;
-    }
-
-    /* Subtítulos en blanco y acentos en Oro */
-    h2, h3 {
-        color: #FFFFFF !important;
-    }
-    .stTabs [data-baseweb="tab"] {
-        font-weight: 600;
-        font-size: 1.05rem;
-        color: #D1D5DB;
-    }
-    .stTabs [aria-selected="true"] {
-        color: #F2B632 !important;
-        border-bottom-color: #F2B632 !important;
-    }
-
-    /* Botones principales en Rojo */
-    div.stButton > button[kind="primary"],
-    div[data-testid="stFormSubmitButton"] > button {
-        background-color: #C8232C !important;
-        border: 1px solid #C8232C !important;
-        color: #FFFFFF !important;
-        font-weight: 600;
-    }
-    div.stButton > button[kind="primary"]:hover,
-    div[data-testid="stFormSubmitButton"] > button:hover {
-        background-color: #A31920 !important;
-        border-color: #F2B632 !important;
-    }
-
-    /* Inputs con borde rojo sutil */
-    div[data-baseweb="input"] > div {
-        background-color: #363A3D !important;
-        border: 1px solid #8E2429 !important;
-        color: #FFFFFF !important;
-    }
-
-    /* Cajas de carga de archivos (File Uploader) */
-    [data-testid="stFileUploader"] section {
-        background-color: #3A3E42 !important;
-        border: 1.5px dashed #E5A93B !important;
-        border-radius: 8px;
-    }
+    .encabezado {background:#1F4E9C;color:white;padding:22px 28px;border-radius:10px;margin-bottom:18px;}
+    .encabezado h1 {color:white;margin:0;font-size:1.8rem;}
+    .encabezado p {margin:6px 0 0 0;color:#DCE6F5;}
+    h2, h3 {color:#1F4E9C;}
+    .stTabs [data-baseweb="tab"] {font-weight:600;font-size:1.05rem;}
     </style>
     <div class="encabezado">
-      <h1>Asistente IA – Gestión de Reclamos <span>SIDERPERÚ</span></h1>
+      <h1>Asistente IA – Gestión de Reclamos SIDERPERÚ</h1>
       <p>Carga una guía de remisión y obtén los reclamos clasificados, las cantidades
       calculadas y comentarios listos para copiar. Es una herramienta de apoyo:
       el analista siempre valida el resultado.</p>
