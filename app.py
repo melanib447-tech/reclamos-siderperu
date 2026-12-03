@@ -1024,8 +1024,11 @@ def guardar_historial_gist(historial: list) -> bool:
 
 
 if "historial" not in st.session_state:
-    st.session_state["historial"] = cargar_historial_gist()
+    st.session_state["historial"].append(registro)
 
+    guardar_historial_gist(
+       st.session_state["historial"]
+)
 
 def guardar_en_historial(res: dict, huella: str = "") -> str:
     dg = res.get("datos_generales", {})
@@ -1200,7 +1203,19 @@ with tab1:
 
 # ===================== PESTAÑA 2: HISTORIAL =====================
 with tab2:
+    
+# Cargar siempre la última versión compartida
+historial_actualizado = cargar_historial_gist()
+
+if historial_actualizado:
+    st.session_state["historial"] = historial_actualizado
+    
     st.header("Historial de guías analizadas")
+    
+    if st.button("🔄 Actualizar historial"):
+    st.session_state["historial"] = cargar_historial_gist()
+    st.success("Historial actualizado")
+    st.rerun()
     historial = st.session_state["historial"]
 
     estado_gist = st.session_state.get("gist_estado", "sin_config")
@@ -1249,15 +1264,34 @@ with tab2:
 
         if not encontradas:
             st.warning("No se encontraron guías con esa búsqueda.")
+resumen = pd.DataFrame([
+    {
+        "Guía": h.get("numero_guia"),
+        "Cliente": h.get("cliente"),
+        "Analista": h.get("analista"),
+        "Fecha guía": h.get("fecha"),
+        "Fecha análisis": h.get("hora"),
+        "Reclamos": len(h.get("resultado", {}).get("reclamos", []))
+    }
+    for h in encontradas
+])
 
+if not resumen.empty:
+    st.dataframe(
+        resumen,
+        use_container_width=True,
+        hide_index=True
+    )
         for h in encontradas:
             n = len(h["resultado"].get("reclamos", []))
             titulo = f"{h['numero_guia']} · {h.get('cliente') or 'Cliente no identificado'} · {h.get('fecha', '')} – {n} reclamo(s)"
-            with st.expander(titulo):
-                st.caption(f"Analizada el {h.get('hora', '')} por {h.get('analista') or '–'}")
-                mostrar_resultado(h["resultado"], h["id"], editable=False)
-                b1, b2 = st.columns([1, 1])
-                with b1:
+          titulo = (
+            f"📄 {h.get('numero_guia','')} | "
+            f"🏢 {h.get('cliente','')} | "
+            f"👤 {h.get('analista','')} | "
+            f"📅 {h.get('fecha','')} | "
+            f"⚠️ {n} reclamo(s)"
+)
                     st.button(
                         "✏️ Abrir en «Analizar guía» para editar",
                         key=f"abrir_{h['id']}",
