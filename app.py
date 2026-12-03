@@ -53,110 +53,113 @@ st.set_page_config(
     page_icon="📄",
     layout="wide",
 )
+import base64
+from pathlib import Path
+
+def get_logo_base64(path_str="logo_siderperu.png"):
+    p = Path(path_str)
+    if p.exists():
+        return base64.b64encode(p.read_bytes()).decode("utf-8")
+    return ""
+
+logo_b64 = get_logo_base64("logo_siderperu.png")
+
 st.markdown(
     """
     <style>
-    /* Fondo general Antracita y texto claro */
     .stApp,
     [data-testid="stAppViewContainer"],
     [data-testid="stHeader"] {
-        background-color: #26292B !important;
-        color: #F3F4F6 !important;
+        background-color: #F4F6F9 !important;
+        color: #111827 !important;
     }
 
-    /* Sidebar en Antracita */
     [data-testid="stSidebar"] {
-        background-color: #1F2224 !important;
-        color: #F3F4F6 !important;
+        background-color: #E9EEF5 !important;
+        color: #111827 !important;
     }
 
-    /* Encabezado Rojo SIDERPERÚ con borde Oro */
-    .encabezado {
-        background: linear-gradient(135deg, #B81D24 0%, #8E141A 100%);
-        color: #FFFFFF;
-        padding: 22px 28px;
+    .sider-header {
+        background: linear-gradient(90deg, #081A3E 0%, #0E295E 100%);
+        padding: 18px 24px;
         border-radius: 10px;
+        display: flex;
+        align-items: center;
+        gap: 20px;
+        border-bottom: 4px solid #D90429;
         margin-bottom: 18px;
-        border-bottom: 4px solid #E5A93B;
+        box-shadow: 0 4px 12px rgba(8, 26, 62, 0.14);
     }
-    .encabezado h1 {
-        color: #FFFFFF !important;
-        margin: 0;
-        font-size: 1.8rem;
-    }
-    .encabezado h1 span {
-        color: #F2B632;
-    }
-    .encabezado p {
-        margin: 6px 0 0 0;
-        color: #F9EAEA;
-    }
-
-    /* Títulos y subtítulos visibles */
-    h1, h2, h3, label, .stMarkdown p {
-        color: #F3F4F6 !important;
-    }
-    h2, h3 {
-        color: #FFFFFF !important;
-    }
-
-    /* Pestañas (activa en Oro, inactiva en gris claro legible) */
-    .stTabs [data-baseweb="tab"] {
-        font-weight: 600;
-        font-size: 1.05rem;
-        color: #D1D5DB !important;
-    }
-    .stTabs [aria-selected="true"] {
-        color: #F2B632 !important;
-        border-bottom-color: #F2B632 !important;
-    }
-
-    /* Botones principales en Rojo */
-    div.stButton > button[kind="primary"],
-    div[data-testid="stFormSubmitButton"] > button,
-    div.stButton > button {
-        background-color: #C8232C !important;
-        border: 1px solid #E5A93B !important;
-        color: #FFFFFF !important;
-        font-weight: 600;
-    }
-    div.stButton > button:hover,
-    div[data-testid="stFormSubmitButton"] > button:hover {
-        background-color: #A31920 !important;
-        color: #FFFFFF !important;
-    }
-
-    /* Inputs de texto */
-    input, textarea, div[data-baseweb="input"] > div {
-        background-color: #363A3D !important;
-        border: 1px solid #8E2429 !important;
-        color: #FFFFFF !important;
-    }
-
-    /* File Uploader: caja, textos internos y botón Browse/Upload */
-    [data-testid="stFileUploader"] section {
-        background-color: #3A3E42 !important;
-        border: 1.5px dashed #E5A93B !important;
+    .sider-logo-box {
+        background-color: #FFFFFF;
+        padding: 8px 14px;
         border-radius: 8px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
     }
-    [data-testid="stFileUploader"] label,
-    [data-testid="stFileUploader"] p,
-    [data-testid="stFileUploader"] span,
-    [data-testid="stFileUploader"] small,
-    [data-testid="stFileUploader"] div {
-        color: #F3F4F6 !important;
+    .sider-logo-box img {
+        height: 42px;
+        width: auto;
+        display: block;
     }
-    [data-testid="stFileUploader"] button {
-        background-color: #C8232C !important;
+    .sider-header-text h1 {
         color: #FFFFFF !important;
-        border: 1px solid #F2B632 !important;
+        font-size: 1.65rem !important;
+        font-weight: 700 !important;
+        margin: 0 0 4px 0 !important;
+        padding: 0 !important;
+        line-height: 1.2 !important;
+    }
+    .sider-header-text p {
+        color: #E2E8F0 !important;
+        font-size: 0.92rem !important;
+        margin: 0 !important;
+        line-height: 1.35 !important;
+    }
+
+    .stButton > button,
+    .stDownloadButton > button {
+        background-color: #0B2559 !important;
+        color: #FFFFFF !important;
+        border: 1px solid #0B2559 !important;
+        border-radius: 6px !important;
+        font-weight: 600 !important;
+    }
+    .stButton > button:hover,
+    .stDownloadButton > button:hover {
+        background-color: #D90429 !important;
+        border-color: #D90429 !important;
+        color: #FFFFFF !important;
+    }
+
+    label, .stMarkdown, .stCaption, p, span {
+        color: #111827;
+    }
+    .sider-header-text h1,
+    .sider-header-text p {
+        color: #FFFFFF !important;
     }
     </style>
-    <div class="encabezado">
-      <h1>Asistente IA – Gestión de Reclamos <span>SIDERPERÚ</span></h1>
-      <p>Carga una guía de remisión y obtén los reclamos clasificados, las cantidades
-      calculadas y comentarios listos para copiar. Es una herramienta de apoyo:
-      el analista siempre valida el resultado.</p>
+    """,
+    unsafe_allow_html=True,
+)
+
+logo_html = (
+    f'<div class="sider-logo-box"><img src="data:image/png;base64,{logo_b64}" alt="SIDERPERU"></div>'
+    if logo_b64
+    else '<div class="sider-logo-box"><span style="color:#D90429;font-weight:800;font-size:1.1rem;">SIDERPERÚ</span></div>'
+)
+
+st.markdown(
+    f"""
+    <div class="sider-header">
+        {logo_html}
+        <div class="sider-header-text">
+            <h1>Asistente IA – Gestión de Reclamos</h1>
+            <p>Carga una guía de remisión y obtén los reclamos clasificados, las cantidades calculadas y comentarios listos para copiar. Es una herramienta de apoyo: el analista siempre valida el resultado.</p>
+        </div>
     </div>
     """,
     unsafe_allow_html=True,
