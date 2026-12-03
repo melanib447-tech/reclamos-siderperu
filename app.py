@@ -1061,14 +1061,23 @@ with tab2:
             or q in normalizar_busqueda(h["doc_sap"])
             or q in normalizar_busqueda(h["cliente"])
         ]
-        st.write(f"Mostrando **{len(encontradas)}** de **{len(historial)}** guías.")
+      st.write(f"Mostrando **{len(encontradas)}** de **{len(historial)}** guías.")
 
-       st.download_button(
-    "⬇️ Descargar historial (Excel)",
-    data=historial_a_excel(historial),
-    file_name="historial_reclamos.xlsx",
-    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-)
+        st.download_button(
+            "⬇️ Descargar historial (Excel)",
+            data=historial_a_excel(historial),
+            file_name="historial_reclamos.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+
+        if not encontradas:
+            st.warning("No se encontraron guías con esa búsqueda.")
+
+        for h in encontradas:
+            n = len(h["resultado"].get("reclamos", []))
+            titulo = f"{h['numero_guia']} · {h['cliente'] or 'Cliente no identificado'} · {h['fecha']} – {n} reclamo(s)"
+            with st.expander(titulo):
+                st.caption(f"Analizada el {h['hora']} por {h.get('analista') or '–'}")
 
         if not encontradas:
             st.warning("No se encontraron guías con esa búsqueda.")
