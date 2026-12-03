@@ -20,7 +20,7 @@ from google.genai import types
 # ------------------------------------------------------------------
 # Modelo que analiza las guías. Se deja uno solo para que la lectura sea siempre la misma.
 # (Si algún día agregas otro, la app lo usará solo cuando este agote su cuota diaria.)
-MODELOS = ["gemini-2.5-flash"]
+MODELOS = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
 MAX_REINTENTOS = 2
 ESPERAS = [2, 3]
 MOTIVO_POR_DEFECTO = "Faltante"  # se usa cuando la guía no indica el motivo
