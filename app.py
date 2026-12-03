@@ -1263,44 +1263,74 @@ with tab2:
 
         if not encontradas:
             st.warning("No se encontraron guías con esa búsqueda.")
-resumen = pd.DataFrame([
-    {
-        "Guía": h.get("numero_guia"),
-        "Cliente": h.get("cliente"),
-        "Analista": h.get("analista"),
-        "Fecha guía": h.get("fecha"),
-        "Fecha análisis": h.get("hora"),
-        "Reclamos": len(h.get("resultado", {}).get("reclamos", []))
-    }
-    for h in encontradas
-])
 
-if not resumen.empty:
-    st.dataframe(
-        resumen,
-        use_container_width=True,
-        hide_index=True
-    )
+        resumen = pd.DataFrame([
+            {
+                "Guía": h.get("numero_guia"),
+                "Cliente": h.get("cliente"),
+                "Analista": h.get("analista", ""),
+                "Fecha guía": h.get("fecha"),
+                "Fecha análisis": h.get("hora"),
+                "Reclamos": len(h.get("resultado", {}).get("reclamos", []))
+            }
+            for h in encontradas
+        ])
+
+        if not resumen.empty:
+            st.dataframe(
+                resumen,
+                use_container_width=True,
+                hide_index=True
+            )
+
         for h in encontradas:
+
             n = len(h["resultado"].get("reclamos", []))
-            titulo = f"{h['numero_guia']} · {h.get('cliente') or 'Cliente no identificado'} · {h.get('fecha', '')} – {n} reclamo(s)"
-          titulo = (
-            f"📄 {h.get('numero_guia','')} | "
-            f"🏢 {h.get('cliente','')} | "
-            f"👤 {h.get('analista','')} | "
-            f"📅 {h.get('fecha','')} | "
-            f"⚠️ {n} reclamo(s)"
-)
+
+            titulo = (
+                f"📄 {h.get('numero_guia', '')} | "
+                f"🏢 {h.get('cliente', '')} | "
+                f"👤 {h.get('analista', '')} | "
+                f"📅 {h.get('fecha', '')} | "
+                f"⚠️ {n} reclamo(s)"
+            )
+
+            with st.expander(titulo):
+
+                b1, b2 = st.columns(2)
+
+                with b1:
                     st.button(
                         "✏️ Abrir en «Analizar guía» para editar",
                         key=f"abrir_{h['id']}",
                         on_click=abrir_historial,
                         args=(h["id"],),
                     )
+
                 with b2:
                     st.button(
-                        "Eliminar esta guía",
+                        "🗑️ Eliminar esta guía",
                         key=f"borrar_{h['id']}",
                         on_click=borrar_del_historial,
                         args=(h["id"],),
                     )
+
+                st.markdown("### Información general")
+
+                col1, col2 = st.columns(2)
+
+                with col1:
+                    st.write("**Guía:**", h.get("numero_guia", ""))
+                    st.write("**Cliente:**", h.get("cliente", ""))
+                    st.write("**DOC SAP:**", h.get("doc_sap", ""))
+
+                with col2:
+                    st.write("**Analista:**", h.get("analista", ""))
+                    st.write("**Fecha guía:**", h.get("fecha", ""))
+                    st.write("**Fecha análisis:**", h.get("hora", ""))
+
+                resultado = h.get("resultado", {})
+
+                if resultado:
+                    st.markdown("### Resultado del análisis")
+                    st.json(resultado)
