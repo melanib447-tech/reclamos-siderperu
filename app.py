@@ -1063,16 +1063,13 @@ with tab2:
         ]
         st.write(f"Mostrando **{len(encontradas)}** de **{len(historial)}** guías.")
 
-        col_x, col_y = st.columns([1, 1])
         with col_x:
-            st.download_button(
-                "⬇️ Descargar historial (Excel)",
-                data=historial_a_excel(historial),
-                file_name="historial_reclamos.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            )
-        with col_y:
-            st.button("🗑️ Vaciar historial", on_click=vaciar_historial)
+           st.download_button(
+            "⬇️ Descargar historial (Excel)",
+            data=historial_a_excel(historial),
+            file_name="historial_reclamos.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
 
         if not encontradas:
             st.warning("No se encontraron guías con esa búsqueda.")
