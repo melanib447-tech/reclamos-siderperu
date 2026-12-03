@@ -163,7 +163,7 @@ st.markdown(
     .stDownloadButton > button,
     .stDownloadButton > button * {
         color: #FFFFFF !important;
-    }}
+    }
     </style>
     """,
     unsafe_allow_html=True,
