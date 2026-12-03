@@ -1209,13 +1209,12 @@ with tab2:
         st.session_state["historial"] = historial_actualizado
 
     st.header("Historial de guías analizadas")
-    
-    st.header("Historial de guías analizadas")
-    
+
     if st.button("🔄 Actualizar historial"):
-    st.session_state["historial"] = cargar_historial_gist()
-    st.success("Historial actualizado")
-    st.rerun()
+        st.session_state["historial"] = cargar_historial_gist()
+        st.success("Historial actualizado")
+        st.rerun()
+
     historial = st.session_state["historial"]
 
     estado_gist = st.session_state.get("gist_estado", "sin_config")
