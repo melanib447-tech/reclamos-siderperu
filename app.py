@@ -1203,12 +1203,12 @@ with tab1:
 
 # ===================== PESTAÑA 2: HISTORIAL =====================
 with tab2:
-    
-# Cargar siempre la última versión compartida
-historial_actualizado = cargar_historial_gist()
+    historial_actualizado = cargar_historial_gist()
 
-if historial_actualizado:
-    st.session_state["historial"] = historial_actualizado
+    if historial_actualizado:
+        st.session_state["historial"] = historial_actualizado
+
+    st.header("Historial de guías analizadas")
     
     st.header("Historial de guías analizadas")
     
