@@ -140,7 +140,30 @@ st.markdown(
     .sider-header-text h1,
     .sider-header-text p {
         color: #FFFFFF !important;
+    .sider-header,
+    .sider-header *,
+    .sider-header h1,
+    .sider-header h2,
+    .sider-header h3,
+    .sider-header p,
+    .sider-header span,
+    .sider-header div,
+    .sider-header-text,
+    .sider-header-text * {
+        color: #FFFFFF !important;
     }
+
+    .sider-header .sider-logo-box,
+    .sider-header .sider-logo-box * {
+        color: #D90429 !important;
+    }
+
+    .stButton > button,
+    .stButton > button *,
+    .stDownloadButton > button,
+    .stDownloadButton > button * {
+        color: #FFFFFF !important;
+    }}
     </style>
     """,
     unsafe_allow_html=True,
