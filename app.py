@@ -1078,12 +1078,6 @@ with tab2:
             titulo = f"{h['numero_guia']} · {h['cliente'] or 'Cliente no identificado'} · {h['fecha']} – {n} reclamo(s)"
             with st.expander(titulo):
                 st.caption(f"Analizada el {h['hora']} por {h.get('analista') or '–'}")
-
-        for h in encontradas:
-            n = len(h["resultado"].get("reclamos", []))
-            titulo = f"{h['numero_guia']}  ·  {h['cliente'] or 'Cliente no identificado'}  ·  {h['fecha']}  —  {n} reclamo(s)"
-            with st.expander(titulo):
-                st.caption(f"Analizada el {h['hora']} por {h.get('analista') or '—'}")
                 mostrar_resultado(h["resultado"], h["id"], editable=False)
                 b1, b2 = st.columns([1, 1])
                 with b1:
