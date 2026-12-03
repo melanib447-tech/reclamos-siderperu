@@ -1079,9 +1079,6 @@ with tab2:
             with st.expander(titulo):
                 st.caption(f"Analizada el {h['hora']} por {h.get('analista') or '–'}")
 
-        if not encontradas:
-            st.warning("No se encontraron guías con esa búsqueda.")
-
         for h in encontradas:
             n = len(h["resultado"].get("reclamos", []))
             titulo = f"{h['numero_guia']}  ·  {h['cliente'] or 'Cliente no identificado'}  ·  {h['fecha']}  —  {n} reclamo(s)"
