@@ -1,14 +1,16 @@
 import base64
-import urllib.request
 import copy
+import hashlib
 import hmac
 import io
 import json
 import re
 import time
 import unicodedata
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from html import escape
+from pathlib import Path
 
 import pandas as pd
 import streamlit as st
@@ -18,11 +20,13 @@ from google.genai import types
 # ------------------------------------------------------------------
 # CONFIGURACIÓN
 # ------------------------------------------------------------------
-# Modelo que analiza las guías. Se deja uno solo para que la lectura sea siempre la misma.
-# (Si algún día agregas otro, la app lo usará solo cuando este agote su cuota diaria.)
+# Modelos activos, en orden de preferencia. Si el primero agota su cuota diaria o está saturado,
+# se usa el segundo (cada modelo tiene su propio límite diario, por eso se multiplican los usos).
+# OJO: el modelo "lite" lee peor la letra manuscrita; si se usa, la app lo avisa en Validación.
 MODELOS = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
-MAX_REINTENTOS = 2
-ESPERAS = [2, 3]
+MAX_REINTENTOS = 2   # intentos por modelo ante alta demanda (503) o límite por minuto
+ESPERAS = [2, 4]     # segundos de espera entre intentos
+MAX_PAGINAS_VISTA = 6  # páginas del PDF que se muestran en la vista previa
 MOTIVO_POR_DEFECTO = "Faltante"  # se usa cuando la guía no indica el motivo
 
 # Equivalencias de medidas AUTORIZADAS (clave sin espacios ni comillas, en minúsculas)
@@ -44,6 +48,27 @@ MOTIVOS_EQUIV = {
 # }
 CATALOGO_MANUAL = {}
 
+# ------------------------------------------------------------------
+# MATRIZ OFICIAL DE RECLAMOS  (EDÍTALA AQUÍ)
+# Para cada procedencia: el área responsable y el nombre oficial del reclamo según el motivo.
+# Escribe los textos EXACTAMENTE como están en la matriz de SIDERPERÚ, entre comillas.
+# Las claves "Faltante", "Barra corta" y "Sobrante" no se cambian.
+# ------------------------------------------------------------------
+MATRIZ_RECLAMOS = {
+    "NACIONAL": {
+        "area": "CALIDAD",
+        "Faltante": "Faltante de Varilla",
+        "Barra corta": "Barra Corta",
+        "Sobrante": "Sobrantes de Producto [C]",
+    },
+    "IMPORTADO": {  # CONFIRMAR: esta fila (LOGÍSTICA) se asumió como IMPORTADO
+        "area": "LOGÍSTICA",
+        "Faltante": "Error de estandarizado (Faltante)",
+        "Barra corta": "Error de estandarizado (Corta)",
+        "Sobrante": "Sobrantes de Producto [L]",
+    },
+}
+
 COLUMNAS = ["codigo_sap", "producto", "medida", "procedencia", "motivo", "reclamo_oficial", "lote", "paquete", "cantidad", "area", "origen"]
 VACIOS = ("", "pendiente de validación", "pendiente de validacion", "no identificado", "nan", "none")
 HUSO_PERU = timezone(timedelta(hours=-5))
@@ -53,140 +78,139 @@ st.set_page_config(
     page_icon="📄",
     layout="wide",
 )
-import base64
-from pathlib import Path
 
-def get_logo_base64(path_str="logo_siderperu.png"):
-    p = Path(path_str)
-    if p.exists():
-        return base64.b64encode(p.read_bytes()).decode("utf-8")
-    return ""
+def logo_base64(ruta: str = "logo_siderperu.png") -> str:
+    """Lee el logo del repositorio y lo devuelve en base64 ('' si el archivo aún no existe)."""
+    try:
+        p = Path(__file__).parent / ruta
+        if not p.exists():
+            p = Path(ruta)
+        return base64.b64encode(p.read_bytes()).decode("utf-8") if p.exists() else ""
+    except Exception:
+        return ""
 
-logo_b64 = get_logo_base64("logo_siderperu.png")
 
-st.markdown(
-    """
-    <style>
-    .stApp,
-    [data-testid="stAppViewContainer"],
-    [data-testid="stHeader"] {
-        background-color: #F4F6F9 !important;
-        color: #111827 !important;
-    }
+ESTILO_CSS = """
+<style>
+/* ---------- Fondo claro corporativo y texto oscuro ---------- */
+.stApp, [data-testid="stAppViewContainer"], [data-testid="stHeader"] {
+    background-color: #F4F6F9 !important;
+    color: #111827 !important;
+}
+[data-testid="stSidebar"] {
+    background-color: #E9EEF5 !important;
+    color: #111827 !important;
+}
+label, .stMarkdown, .stCaption, p, span, li {
+    color: #111827;
+}
+h2, h3 {
+    color: #0B2559;
+}
+.stTabs [data-baseweb="tab"] {
+    font-weight: 600;
+    font-size: 1.05rem;
+}
 
-    [data-testid="stSidebar"] {
-        background-color: #E9EEF5 !important;
-        color: #111827 !important;
-    }
+/* ---------- Encabezado con logo a la izquierda ---------- */
+.sider-header {
+    background: linear-gradient(90deg, #081A3E 0%, #0E295E 100%);
+    padding: 18px 24px;
+    border-radius: 10px;
+    display: flex;
+    align-items: center;
+    gap: 20px;
+    border-bottom: 4px solid #D90429;
+    margin-bottom: 18px;
+    box-shadow: 0 4px 12px rgba(8, 26, 62, 0.14);
+}
+.sider-logo-box {
+    background-color: #FFFFFF;
+    padding: 8px 14px;
+    border-radius: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+.sider-logo-box img {
+    height: 42px;
+    width: auto;
+    display: block;
+}
+.sider-header-text h1 {
+    font-size: 1.65rem !important;
+    font-weight: 700 !important;
+    margin: 0 0 4px 0 !important;
+    padding: 0 !important;
+    line-height: 1.2 !important;
+}
+.sider-header-text p {
+    font-size: 0.92rem !important;
+    margin: 0 !important;
+    line-height: 1.35 !important;
+}
 
-    .sider-header {
-        background: linear-gradient(90deg, #081A3E 0%, #0E295E 100%);
-        padding: 18px 24px;
-        border-radius: 10px;
-        display: flex;
-        align-items: center;
-        gap: 20px;
-        border-bottom: 4px solid #D90429;
-        margin-bottom: 18px;
-        box-shadow: 0 4px 12px rgba(8, 26, 62, 0.14);
-    }
-    .sider-logo-box {
-        background-color: #FFFFFF;
-        padding: 8px 14px;
-        border-radius: 8px;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        flex-shrink: 0;
-    }
-    .sider-logo-box img {
-        height: 42px;
-        width: auto;
-        display: block;
-    }
-    .sider-header-text h1 {
-        color: #FFFFFF !important;
-        font-size: 1.65rem !important;
-        font-weight: 700 !important;
-        margin: 0 0 4px 0 !important;
-        padding: 0 !important;
-        line-height: 1.2 !important;
-    }
-    .sider-header-text p {
-        color: #E2E8F0 !important;
-        font-size: 0.92rem !important;
-        margin: 0 !important;
-        line-height: 1.35 !important;
-    }
+/* Todo el texto dentro del encabezado azul va en blanco */
+.sider-header, .sider-header *, .sider-header h1, .sider-header h2, .sider-header h3,
+.sider-header p, .sider-header span, .sider-header div,
+.sider-header-text, .sider-header-text * {
+    color: #FFFFFF !important;
+}
+/* ...excepto el rótulo de respaldo dentro de la caja blanca del logo */
+.sider-header .sider-logo-box, .sider-header .sider-logo-box * {
+    color: #D90429 !important;
+}
 
-    .stButton > button,
-    .stDownloadButton > button {
-        background-color: #0B2559 !important;
-        color: #FFFFFF !important;
-        border: 1px solid #0B2559 !important;
-        border-radius: 6px !important;
-        font-weight: 600 !important;
-    }
-    .stButton > button:hover,
-    .stDownloadButton > button:hover {
-        background-color: #D90429 !important;
-        border-color: #D90429 !important;
-        color: #FFFFFF !important;
-    }
+/* ---------- Botones: azul con texto blanco; al pasar el cursor, rojo SIDERPERÚ ---------- */
+.stButton > button, .stDownloadButton > button,
+[data-testid="stFormSubmitButton"] > button, [data-testid="stFileUploader"] button {
+    background-color: #0B2559 !important;
+    border: 1px solid #0B2559 !important;
+    border-radius: 6px !important;
+    font-weight: 600 !important;
+}
+.stButton > button, .stButton > button *,
+.stDownloadButton > button, .stDownloadButton > button *,
+[data-testid="stFormSubmitButton"] > button, [data-testid="stFormSubmitButton"] > button *,
+[data-testid="stFileUploader"] button, [data-testid="stFileUploader"] button * {
+    color: #FFFFFF !important;
+}
+.stButton > button:hover, .stDownloadButton > button:hover,
+[data-testid="stFormSubmitButton"] > button:hover, [data-testid="stFileUploader"] button:hover {
+    background-color: #D90429 !important;
+    border-color: #D90429 !important;
+}
+.stButton > button:hover *, .stDownloadButton > button:hover *,
+[data-testid="stFormSubmitButton"] > button:hover *, [data-testid="stFileUploader"] button:hover * {
+    color: #FFFFFF !important;
+}
+</style>
+"""
 
-    label, .stMarkdown, .stCaption, p, span {
-        color: #111827;
-    }
-    .sider-header-text h1,
-    .sider-header-text p {
-        color: #FFFFFF !important;
-    .sider-header,
-    .sider-header *,
-    .sider-header h1,
-    .sider-header h2,
-    .sider-header h3,
-    .sider-header p,
-    .sider-header span,
-    .sider-header div,
-    .sider-header-text,
-    .sider-header-text * {
-        color: #FFFFFF !important;
-    }
+st.markdown(ESTILO_CSS, unsafe_allow_html=True)
 
-    .sider-header .sider-logo-box,
-    .sider-header .sider-logo-box * {
-        color: #D90429 !important;
-    }
-
-    .stButton > button,
-    .stButton > button *,
-    .stDownloadButton > button,
-    .stDownloadButton > button * {
-        color: #FFFFFF !important;
-    }
-    </style>
-    """,
-    unsafe_allow_html=True,
+_logo = logo_base64()
+_logo_html = (
+    f'<div class="sider-logo-box"><img src="data:image/png;base64,{_logo}" alt="SIDERPERÚ"></div>'
+    if _logo
+    else '<div class="sider-logo-box"><span style="font-weight:800;font-size:1.1rem;">SIDERPERÚ</span></div>'
 )
-
-logo_html = (
-    f'<div class="sider-logo-box"><img src="data:image/png;base64,{logo_b64}" alt="SIDERPERU"></div>'
-    if logo_b64
-    else '<div class="sider-logo-box"><span style="color:#D90429;font-weight:800;font-size:1.1rem;">SIDERPERÚ</span></div>'
-)
-
 st.markdown(
     f"""
     <div class="sider-header">
-        {logo_html}
+        {_logo_html}
         <div class="sider-header-text">
             <h1>Asistente IA – Gestión de Reclamos</h1>
-            <p>Carga una guía de remisión y obtén los reclamos clasificados, las cantidades calculadas y comentarios listos para copiar. Es una herramienta de apoyo: el analista siempre valida el resultado.</p>
+            <p>Carga una guía de remisión y obtén los reclamos clasificados, las cantidades
+            calculadas y comentarios listos para copiar. Es una herramienta de apoyo:
+            el analista siempre valida el resultado.</p>
         </div>
     </div>
     """,
     unsafe_allow_html=True,
 )
+
 # ------------------------------------------------------------------
 # ACCESO CON USUARIO Y CONTRASEÑA (las cuentas se definen en Secrets)
 # ------------------------------------------------------------------
@@ -254,7 +278,6 @@ with st.sidebar:
     st.markdown(f"👤 **{st.session_state['usuario']}**")
     st.button("Cerrar sesión", on_click=cerrar_sesion)
 
-st.session_state.setdefault("historial", [])
 
 # ------------------------------------------------------------------
 # INSTRUCCIÓN DE SISTEMA
@@ -539,6 +562,30 @@ def completar_desde_catalogo(reclamos, cat) -> list:
     return avisos
 
 
+def procedencia_oficial(p) -> str:
+    """Normaliza la procedencia: nacional/NACIONAL -> NACIONAL, importado/IMPORTADA -> IMPORTADO."""
+    t = sin_tildes(p).strip()
+    if t.startswith("nac"):
+        return "NACIONAL"
+    if t.startswith("imp"):
+        return "IMPORTADO"
+    return str(p).strip().upper()
+
+
+def aplicar_matriz(reclamos) -> None:
+    """Área responsable y nombre oficial del reclamo según la matriz (procedencia + motivo)."""
+    for r in reclamos:
+        regla = MATRIZ_RECLAMOS.get(procedencia_oficial(r.get("procedencia", "")))
+        if not regla:
+            continue
+        r["procedencia"] = procedencia_oficial(r.get("procedencia", ""))
+        if regla.get("area"):
+            r["area"] = regla["area"]
+        oficial = regla.get(r.get("motivo"), "")
+        if oficial:
+            r["reclamo_oficial"] = oficial
+
+
 def asignar_por_items(reclamos, items) -> list:
     """Cada reclamo toma el código y producto del ítem IMPRESO de la guía cuya descripción
     contiene su medida (con las equivalencias, ej. 6 mm = 1/4")."""
@@ -627,6 +674,7 @@ def procesar_resultado(res: dict, cat) -> dict:
 
     # 4. Procedencia, área y denominación oficial desde el catálogo
     avisos += completar_desde_catalogo(reclamos, cat)
+    aplicar_matriz(reclamos)
 
     # 5. Área: si el catálogo no la tiene, copiar de otra fila con igual procedencia y motivo
     for r in reclamos:
@@ -765,7 +813,8 @@ def construir_resumen(df: pd.DataFrame) -> pd.DataFrame:
     if not res["Reclamo oficial"].astype(str).str.strip().any():
         res = res.drop(columns=["Reclamo oficial"])  # el catálogo no trae denominación oficial
     return res
-    
+
+
 def generar_comentarios(resumen: pd.DataFrame) -> list:
     comentarios = []
     for _, f in resumen.iterrows():
@@ -786,13 +835,17 @@ def mostrar_vista_previa(archivo):
     st.markdown("**Vista previa de la guía:**")
     if archivo.type == "application/pdf":
         try:
-            import fitz  # PyMuPDF
-            doc = fitz.open(stream=archivo.getvalue(), filetype="pdf")
-            pagina = doc.load_page(0)  # Primera página de la guía
-            pix = pagina.get_pixmap(dpi=150)
-            st.image(pix.tobytes("png"), width="stretch")
+            import pymupdf  # PyMuPDF (debe estar en requirements.txt)
+            doc = pymupdf.open(stream=archivo.getvalue(), filetype="pdf")
+            total = doc.page_count
+            for n in range(min(total, MAX_PAGINAS_VISTA)):
+                imagen = doc.load_page(n).get_pixmap(dpi=110).tobytes("png")
+                st.image(imagen, caption=f"Página {n + 1} de {total}", width="stretch")
+            if total > MAX_PAGINAS_VISTA:
+                st.caption(f"Se muestran las primeras {MAX_PAGINAS_VISTA} páginas; la IA analiza el PDF completo.")
         except Exception:
-            st.info("PDF cargado correctamente (instala 'pymupdf' en requirements.txt para verlo como imagen).")
+            st.info("PDF cargado correctamente. No se pudo mostrar la vista previa "
+                    "(agrega 'pymupdf' a requirements.txt), pero el archivo se puede analizar igual.")
     else:
         st.image(archivo, width="stretch")
 
@@ -869,71 +922,112 @@ def mostrar_resultado(res: dict, clave: str, editable: bool = True):
 
 
 # ------------------------------------------------------------------
-# HISTORIAL PERSISTENTE
+# HISTORIAL PERSISTENTE EN GITHUB GIST
+# (solo resultados; nunca se guardan los PDF ni las imágenes)
+# Secrets: GIST_TOKEN, GIST_ID y, opcional, GIST_FILENAME (por defecto historial_siderperu.json)
 # ------------------------------------------------------------------
-ARCHIVO_HISTORIAL_LOCAL = "historial_reclamos.json"
+GIST_ARCHIVO_DEFECTO = "historial_siderperu.json"
 
 
-def cargar_historial_persistente() -> list:
-    gist_id = st.secrets.get("GIST_ID", "")
-    token = st.secrets.get("GITHUB_TOKEN", "")
-    if gist_id and token:
-        try:
-            req = urllib.request.Request(
-                f"https://api.github.com/gists/{gist_id}",
-                headers={
-                    "Authorization": f"token {token}",
-                    "Accept": "application/vnd.github.v3+json",
-                },
-            )
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                contenido = data["files"]["historial_reclamos.json"]["content"]
-                return json.loads(contenido)
-        except Exception:
-            pass
+def _gist_config():
+    """Devuelve (token, gist_id, nombre_archivo) o None si falta algún secret."""
     try:
-        with open(ARCHIVO_HISTORIAL_LOCAL, "r", encoding="utf-8") as f:
-            return json.load(f)
+        token = str(st.secrets.get("GIST_TOKEN", st.secrets.get("GITHUB_TOKEN", ""))).strip()
+        gist_id = str(st.secrets.get("GIST_ID", "")).strip()
+        nombre = str(st.secrets.get("GIST_FILENAME", GIST_ARCHIVO_DEFECTO)).strip() or GIST_ARCHIVO_DEFECTO
     except Exception:
+        return None
+    if not token or not gist_id:
+        return None
+    return token, gist_id, nombre
+
+
+def _gist_peticion(token: str, gist_id: str, cuerpo=None) -> dict:
+    """GET del Gist (o PATCH si se envía 'cuerpo'). Lanza excepción si algo falla."""
+    req = urllib.request.Request(
+        f"https://api.github.com/gists/{gist_id}",
+        data=json.dumps(cuerpo).encode("utf-8") if cuerpo is not None else None,
+        method="PATCH" if cuerpo is not None else "GET",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "Content-Type": "application/json",
+            "User-Agent": "asistente-reclamos-siderperu",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _gist_leer_lista(token: str, gist_id: str, nombre: str) -> list:
+    """Lee la lista guardada en el Gist (maneja archivos grandes que GitHub devuelve truncados)."""
+    datos = _gist_peticion(token, gist_id)
+    archivo = (datos.get("files") or {}).get(nombre)
+    if not archivo:
+        return []
+    contenido = archivo.get("content") or ""
+    if archivo.get("truncated") and archivo.get("raw_url"):
+        req = urllib.request.Request(
+            archivo["raw_url"],
+            headers={"Authorization": f"Bearer {token}", "User-Agent": "asistente-reclamos-siderperu"},
+        )
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            contenido = resp.read().decode("utf-8")
+    lista = json.loads(contenido) if contenido.strip() else []
+    return lista if isinstance(lista, list) else []
+
+
+def cargar_historial_gist() -> list:
+    """Carga el historial desde el Gist. Nunca rompe la app: si algo falla devuelve [] y lo registra
+    en st.session_state['gist_estado'] ('ok', 'sin_config' o 'error_lectura')."""
+    cfg = _gist_config()
+    if cfg is None:
+        st.session_state["gist_estado"] = "sin_config"
+        return []
+    try:
+        lista = _gist_leer_lista(*cfg)
+        st.session_state["gist_estado"] = "ok"
+        st.session_state["gist_ids_conocidos"] = {h.get("id") for h in lista if isinstance(h, dict)}
+        return [h for h in lista if isinstance(h, dict)]
+    except Exception:
+        # Si no se pudo LEER, no se guardará nada para no sobrescribir el historial existente.
+        st.session_state["gist_estado"] = "error_lectura"
         return []
 
 
-def guardar_historial_persistente(historial: list):
-    texto = json.dumps(historial, ensure_ascii=False, indent=2)
+def guardar_historial_gist(historial: list) -> bool:
+    """Guarda el historial completo en el Gist. Antes de escribir, incorpora las guías que otras
+    personas hayan agregado desde que se cargó (así no se pisan entre sí). Devuelve True si guardó."""
+    cfg = _gist_config()
+    if cfg is None or st.session_state.get("gist_estado") == "error_lectura":
+        return False
+    token, gist_id, nombre = cfg
     try:
-        with open(ARCHIVO_HISTORIAL_LOCAL, "w", encoding="utf-8") as f:
-            f.write(texto)
+        remoto = _gist_leer_lista(token, gist_id, nombre)
+        conocidos = st.session_state.get("gist_ids_conocidos", set())
+        locales = {h.get("id") for h in historial}
+        ajenas = [
+            h for h in remoto
+            if isinstance(h, dict) and h.get("id") not in conocidos and h.get("id") not in locales
+        ]
+        if ajenas:
+            historial.extend(ajenas)
+            historial.sort(key=lambda h: str(h.get("id", "")), reverse=True)
+        contenido = json.dumps(historial, ensure_ascii=False, default=str)
+        _gist_peticion(token, gist_id, {"files": {nombre: {"content": contenido}}})
+        st.session_state["gist_ids_conocidos"] = {h.get("id") for h in historial}
+        st.session_state["gist_estado"] = "ok"
+        return True
     except Exception:
-        pass
-
-    gist_id = st.secrets.get("GIST_ID", "")
-    token = st.secrets.get("GITHUB_TOKEN", "")
-    if gist_id and token:
-        try:
-            payload = json.dumps({
-                "files": {"historial_reclamos.json": {"content": texto}}
-            }).encode("utf-8")
-            req = urllib.request.Request(
-                f"https://api.github.com/gists/{gist_id}",
-                data=payload,
-                method="PATCH",
-                headers={
-                    "Authorization": f"token {token}",
-                    "Accept": "application/vnd.github.v3+json",
-                    "Content-Type": "application/json",
-                },
-            )
-            urllib.request.urlopen(req, timeout=10)
-        except Exception:
-            pass
+        st.session_state["gist_estado"] = "error_escritura"
+        return False
 
 
 if "historial" not in st.session_state:
-    st.session_state["historial"] = cargar_historial_persistente()
+    st.session_state["historial"] = cargar_historial_gist()
 
 
-def guardar_en_historial(res: dict) -> str:
+def guardar_en_historial(res: dict, huella: str = "") -> str:
     dg = res.get("datos_generales", {})
     numero = str(dg.get("numero_guia") or "").strip()
     nuevo = {
@@ -944,14 +1038,15 @@ def guardar_en_historial(res: dict) -> str:
         "doc_sap": str(dg.get("doc_sap") or ""),
         "cliente": str(dg.get("cliente") or ""),
         "fecha": str(dg.get("fecha") or ""),
+        "huella": huella,  # identifica el archivo para no volver a gastar una solicitud de IA
         "resultado": copy.deepcopy(res),
     }
-    if numero:
+    if numero:  # si la misma guía se analiza otra vez, se reemplaza para no duplicar
         st.session_state["historial"] = [
             h for h in st.session_state["historial"] if h["numero_guia"] != numero
         ]
     st.session_state["historial"].insert(0, nuevo)
-    guardar_historial_persistente(st.session_state["historial"])
+    guardar_historial_gist(st.session_state["historial"])
     return nuevo["id"]
 
 
@@ -961,6 +1056,21 @@ def abrir_historial(id_):
             st.session_state["resultado"] = copy.deepcopy(h["resultado"])
             st.session_state["actual_id"] = id_
             st.toast("Guía cargada. Ve a la pestaña «Analizar guía» para verla y editarla.")
+
+
+def borrar_del_historial(id_):
+    st.session_state["historial"] = [h for h in st.session_state["historial"] if h["id"] != id_]
+    if st.session_state.get("actual_id") == id_:
+        st.session_state.pop("resultado", None)
+        st.session_state.pop("actual_id", None)
+    guardar_historial_gist(st.session_state["historial"])
+
+
+def buscar_por_huella(huella: str):
+    """Devuelve la guía del historial analizada con el mismo archivo, o None."""
+    if not huella:
+        return None
+    return next((h for h in st.session_state["historial"] if h.get("huella") == huella), None)
 
 
 def normalizar_busqueda(t) -> str:
@@ -995,12 +1105,19 @@ def historial_a_excel(historial) -> bytes:
         pd.DataFrame(filas).to_excel(w, index=False, sheet_name="Historial")
     return salida.getvalue()
 
+
 # ------------------------------------------------------------------
 # PESTAÑAS
 # ------------------------------------------------------------------
 tab1, tab2 = st.tabs(["📄 Analizar guía", "🕘 Historial"])
 
 # ===================== PESTAÑA 1: ANALIZAR =====================
+def _reclamos_normalizados(lista) -> list:
+    """Lista de reclamos con las mismas columnas y valores vacíos que muestra la tabla editable."""
+    df = pd.DataFrame(lista).reindex(columns=COLUMNAS)
+    return df.astype(object).where(df.notna(), "").to_dict("records")
+
+
 with tab1:
     st.header("1. Cargar guía")
     col_a, col_b = st.columns([1, 1])
@@ -1024,8 +1141,8 @@ with tab1:
                 st.warning("No encontré la columna del código (SKU o SAP) en el catálogo.")
             else:
                 st.caption(
-                    f"Se usará → código: {cols_cat['cod']} · producto: {cols_cat.get('producto') or '—'} · "
-                    f"procedencia: {cols_cat.get('procedencia') or '—'} · área: {cols_cat.get('area') or '—'}"
+                    f"Se usará → código: {cols_cat['cod']} · producto: {cols_cat.get('producto') or '–'} · "
+                    f"procedencia: {cols_cat.get('procedencia') or '–'} · área: {cols_cat.get('area') or '–'}"
                 )
         if archivo:
             st.success(f"Archivo cargado: {archivo.name}")
@@ -1034,43 +1151,76 @@ with tab1:
             mostrar_vista_previa(archivo)
 
     st.header("2. Analizar documento")
+
+    # Si este mismo archivo ya se analizó, se reutiliza el resultado y NO se gasta una solicitud de IA
+    huella = hashlib.sha256(archivo.getvalue()).hexdigest() if archivo else ""
+    previo = buscar_por_huella(huella)
+    forzar = False
+    if previo:
+        st.info(
+            f"Esta guía ya fue analizada el {previo['hora']}. Se reutilizará el resultado guardado, "
+            "sin gastar una solicitud de IA."
+        )
+        forzar = st.checkbox("Volver a analizar de todos modos", key="forzar_analisis")
+
     if st.button("Analizar guía", type="primary", disabled=archivo is None):
-        try:
-            with st.spinner("Analizando la guía con IA…"):
-                datos = analizar_con_ia(archivo.getvalue(), archivo.type)
-                modelo = datos.pop("_modelo", "")
-                resultado = procesar_resultado(datos, catalogo_df)
-                if modelo and modelo != MODELOS[0]:
-                    resultado.setdefault("advertencias", []).append(
-                        f"Esta guía se analizó con el modelo de respaldo {modelo}, que puede leer peor "
-                        "la letra manuscrita. Revisa todos los datos con más cuidado."
-                    )
-            st.session_state["resultado"] = resultado
-            st.session_state["actual_id"] = guardar_en_historial(resultado)
-            st.success(f"Análisis terminado (modelo: {modelo}). Revisa y valida los resultados.")
-        except Exception as e:
-            st.error(str(e))
+        if previo and not forzar:
+            st.session_state["resultado"] = copy.deepcopy(previo["resultado"])
+            st.session_state["actual_id"] = previo["id"]
+            st.success("Se reutilizó el resultado guardado de esta guía (no se usó la IA).")
+        else:
+            try:
+                with st.spinner("Analizando la guía con IA…"):
+                    datos = analizar_con_ia(archivo.getvalue(), archivo.type)
+                    modelo = datos.pop("_modelo", "")
+                    resultado = procesar_resultado(datos, catalogo_df)
+                    if modelo and modelo != MODELOS[0]:
+                        resultado.setdefault("advertencias", []).append(
+                            f"Esta guía se analizó con el modelo de respaldo {modelo}, que puede leer peor "
+                            "la letra manuscrita. Revisa todos los datos con más cuidado."
+                        )
+                st.session_state["resultado"] = resultado
+                st.session_state["actual_id"] = guardar_en_historial(resultado, huella)
+                st.success(f"Análisis terminado (modelo: {modelo}). Revisa y valida los resultados.")
+            except Exception as e:
+                st.error(str(e))
 
     res = st.session_state.get("resultado")
     if res:
         st.header("3. Resultados")
         actual = st.session_state.get("actual_id", "actual")
         df_editado = mostrar_resultado(res, actual, editable=True)
-        # Las correcciones del analista también se guardan en el historial
-        for h in st.session_state["historial"]:
-            if h["id"] == actual and not df_editado.empty:
-                h["resultado"]["reclamos"] = (
-                    df_editado.astype(object).where(df_editado.notna(), "").to_dict("records")
-                )
+        # Las correcciones del analista también se guardan en el historial (y en el Gist)
+        if not df_editado.empty:
+            nuevos = _reclamos_normalizados(df_editado.to_dict("records"))
+            for h in st.session_state["historial"]:
+                if h["id"] == actual and _reclamos_normalizados(h["resultado"].get("reclamos", [])) != nuevos:
+                    h["resultado"]["reclamos"] = nuevos
+                    guardar_historial_gist(st.session_state["historial"])
 
 # ===================== PESTAÑA 2: HISTORIAL =====================
 with tab2:
     st.header("Historial de guías analizadas")
     historial = st.session_state["historial"]
-    st.caption(
-        "El historial se guarda solo mientras la página esté abierta y no incluye los archivos "
-        "de las guías, únicamente los resultados. Descarga el Excel si necesitas conservarlo."
-    )
+
+    estado_gist = st.session_state.get("gist_estado", "sin_config")
+    if estado_gist == "ok":
+        st.caption(
+            "☁️ El historial se guarda en GitHub Gist y se conserva al recargar la página. "
+            "Incluye solo los resultados, nunca los archivos de las guías."
+        )
+    elif estado_gist == "sin_config":
+        st.warning(
+            "El historial no está conectado a GitHub Gist (faltan GIST_TOKEN y GIST_ID en Secrets): "
+            "solo dura mientras la página esté abierta. Descarga el Excel si necesitas conservarlo."
+        )
+    elif estado_gist == "error_lectura":
+        st.warning(
+            "No se pudo leer el historial guardado en GitHub Gist. Para no sobrescribirlo, "
+            "no se guardarán cambios hasta que recargues la página."
+        )
+    else:
+        st.warning("No se pudo guardar el último cambio en GitHub Gist. Se volverá a intentar en el siguiente cambio.")
 
     if not historial:
         st.info("Aún no hay guías analizadas. Analiza una en la pestaña «Analizar guía».")
@@ -1083,9 +1233,10 @@ with tab2:
         q = normalizar_busqueda(busqueda)
         encontradas = [
             h for h in historial
-            if not q or q in normalizar_busqueda(h["numero_guia"])
-            or q in normalizar_busqueda(h["doc_sap"])
-            or q in normalizar_busqueda(h["cliente"])
+            if not q
+            or q in normalizar_busqueda(h.get("numero_guia", ""))
+            or q in normalizar_busqueda(h.get("doc_sap", ""))
+            or q in normalizar_busqueda(h.get("cliente", ""))
         ]
         st.write(f"Mostrando **{len(encontradas)}** de **{len(historial)}** guías.")
 
@@ -1101,9 +1252,9 @@ with tab2:
 
         for h in encontradas:
             n = len(h["resultado"].get("reclamos", []))
-            titulo = f"{h['numero_guia']} · {h['cliente'] or 'Cliente no identificado'} · {h['fecha']} – {n} reclamo(s)"
+            titulo = f"{h['numero_guia']} · {h.get('cliente') or 'Cliente no identificado'} · {h.get('fecha', '')} – {n} reclamo(s)"
             with st.expander(titulo):
-                st.caption(f"Analizada el {h['hora']} por {h.get('analista') or '–'}")
+                st.caption(f"Analizada el {h.get('hora', '')} por {h.get('analista') or '–'}")
                 mostrar_resultado(h["resultado"], h["id"], editable=False)
                 b1, b2 = st.columns([1, 1])
                 with b1:
