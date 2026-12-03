@@ -1022,8 +1022,9 @@ def guardar_historial_gist(historial: list) -> bool:
         st.session_state["gist_estado"] = "error_escritura"
         return False
 
-
 if "historial" not in st.session_state:
+    st.session_state["historial"] = []
+    
     st.session_state["historial"].append(registro)
 
     guardar_historial_gist(
