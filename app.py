@@ -924,29 +924,50 @@ def mostrar_resultado(res: dict, clave: str, editable: bool = True):
 # ------------------------------------------------------------------
 # HISTORIAL PERSISTENTE EN GITHUB GIST
 # (solo resultados; nunca se guardan los PDF ni las imágenes)
-# Secrets: GIST_TOKEN, GIST_ID y, opcional, GIST_FILENAME (por defecto historial_siderperu.json)
+# Secrets:
+# GIST_TOKEN
+# GIST_ID
+# GIST_FILENAME (opcional)
 # ------------------------------------------------------------------
+
 GIST_ARCHIVO_DEFECTO = "historial_siderperu.json"
 
 
 def _gist_config():
-    """Devuelve (token, gist_id, nombre_archivo) o None si falta algún secret."""
     try:
-        token = str(st.secrets.get("GIST_TOKEN", st.secrets.get("GITHUB_TOKEN", ""))).strip()
-        gist_id = str(st.secrets.get("GIST_ID", "")).strip()
-        nombre = str(st.secrets.get("GIST_FILENAME", GIST_ARCHIVO_DEFECTO)).strip() or GIST_ARCHIVO_DEFECTO
+        token = str(
+            st.secrets.get(
+                "GIST_TOKEN",
+                st.secrets.get("GITHUB_TOKEN", "")
+            )
+        ).strip()
+
+        gist_id = str(
+            st.secrets.get("GIST_ID", "")
+        ).strip()
+
+        nombre = str(
+            st.secrets.get(
+                "GIST_FILENAME",
+                GIST_ARCHIVO_DEFECTO
+            )
+        ).strip() or GIST_ARCHIVO_DEFECTO
+
     except Exception:
         return None
+
     if not token or not gist_id:
         return None
+
     return token, gist_id, nombre
 
 
 def _gist_peticion(token: str, gist_id: str, cuerpo=None) -> dict:
-    """GET del Gist (o PATCH si se envía 'cuerpo'). Lanza excepción si algo falla."""
+
     req = urllib.request.Request(
         f"https://api.github.com/gists/{gist_id}",
-        data=json.dumps(cuerpo).encode("utf-8") if cuerpo is not None else None,
+        data=json.dumps(cuerpo).encode("utf-8")
+        if cuerpo is not None else None,
         method="PATCH" if cuerpo is not None else "GET",
         headers={
             "Authorization": f"Bearer {token}",
@@ -955,159 +976,302 @@ def _gist_peticion(token: str, gist_id: str, cuerpo=None) -> dict:
             "User-Agent": "asistente-reclamos-siderperu",
         },
     )
+
     with urllib.request.urlopen(req, timeout=15) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+        return json.loads(
+            resp.read().decode("utf-8")
+        )
 
 
-def _gist_leer_lista(token: str, gist_id: str, nombre: str) -> list:
-    """Lee la lista guardada en el Gist (maneja archivos grandes que GitHub devuelve truncados)."""
-    datos = _gist_peticion(token, gist_id)
-    archivo = (datos.get("files") or {}).get(nombre)
+def _gist_leer_lista(
+    token: str,
+    gist_id: str,
+    nombre: str
+) -> list:
+
+    datos = _gist_peticion(
+        token,
+        gist_id
+    )
+
+    archivo = (
+        datos.get("files") or {}
+    ).get(nombre)
+
     if not archivo:
         return []
+
     contenido = archivo.get("content") or ""
+
     if archivo.get("truncated") and archivo.get("raw_url"):
+
         req = urllib.request.Request(
             archivo["raw_url"],
-            headers={"Authorization": f"Bearer {token}", "User-Agent": "asistente-reclamos-siderperu"},
+            headers={
+                "Authorization": f"Bearer {token}",
+                "User-Agent": "asistente-reclamos-siderperu",
+            },
         )
-        with urllib.request.urlopen(req, timeout=20) as resp:
+
+        with urllib.request.urlopen(
+            req,
+            timeout=20
+        ) as resp:
+
             contenido = resp.read().decode("utf-8")
-    lista = json.loads(contenido) if contenido.strip() else []
+
+    lista = (
+        json.loads(contenido)
+        if contenido.strip()
+        else []
+    )
+
     return lista if isinstance(lista, list) else []
 
 
 def cargar_historial_gist() -> list:
-    """Carga el historial desde el Gist. Nunca rompe la app: si algo falla devuelve [] y lo registra
-    en st.session_state['gist_estado'] ('ok', 'sin_config' o 'error_lectura')."""
+
     cfg = _gist_config()
+
     if cfg is None:
         st.session_state["gist_estado"] = "sin_config"
         return []
+
     try:
+
         lista = _gist_leer_lista(*cfg)
+
         st.session_state["gist_estado"] = "ok"
-        st.session_state["gist_ids_conocidos"] = {h.get("id") for h in lista if isinstance(h, dict)}
-        return [h for h in lista if isinstance(h, dict)]
+
+        st.session_state["gist_ids_conocidos"] = {
+            h.get("id")
+            for h in lista
+            if isinstance(h, dict)
+        }
+
+        return [
+            h
+            for h in lista
+            if isinstance(h, dict)
+        ]
+
     except Exception:
-        # Si no se pudo LEER, no se guardará nada para no sobrescribir el historial existente.
+
         st.session_state["gist_estado"] = "error_lectura"
         return []
 
 
 def guardar_historial_gist(historial: list) -> bool:
-    """Guarda el historial completo en el Gist. Antes de escribir, incorpora las guías que otras
-    personas hayan agregado desde que se cargó (así no se pisan entre sí). Devuelve True si guardó."""
+
     cfg = _gist_config()
-    if cfg is None or st.session_state.get("gist_estado") == "error_lectura":
+
+    if (
+        cfg is None
+        or st.session_state.get("gist_estado") == "error_lectura"
+    ):
         return False
+
     token, gist_id, nombre = cfg
+
     try:
-        remoto = _gist_leer_lista(token, gist_id, nombre)
-        conocidos = st.session_state.get("gist_ids_conocidos", set())
-        locales = {h.get("id") for h in historial}
+
+        remoto = _gist_leer_lista(
+            token,
+            gist_id,
+            nombre
+        )
+
+        conocidos = st.session_state.get(
+            "gist_ids_conocidos",
+            set()
+        )
+
+        locales = {
+            h.get("id")
+            for h in historial
+        }
+
         ajenas = [
-            h for h in remoto
-            if isinstance(h, dict) and h.get("id") not in conocidos and h.get("id") not in locales
+            h
+            for h in remoto
+            if (
+                isinstance(h, dict)
+                and h.get("id") not in conocidos
+                and h.get("id") not in locales
+            )
         ]
+
         if ajenas:
             historial.extend(ajenas)
-            historial.sort(key=lambda h: str(h.get("id", "")), reverse=True)
-        contenido = json.dumps(historial, ensure_ascii=False, default=str)
-        _gist_peticion(token, gist_id, {"files": {nombre: {"content": contenido}}})
-        st.session_state["gist_ids_conocidos"] = {h.get("id") for h in historial}
+
+        historial.sort(
+            key=lambda h: str(h.get("id", "")),
+            reverse=True,
+        )
+
+        contenido = json.dumps(
+            historial,
+            ensure_ascii=False,
+            default=str,
+        )
+
+        _gist_peticion(
+            token,
+            gist_id,
+            {
+                "files": {
+                    nombre: {
+                        "content": contenido
+                    }
+                }
+            },
+        )
+
+        st.session_state["gist_ids_conocidos"] = {
+            h.get("id")
+            for h in historial
+        }
+
         st.session_state["gist_estado"] = "ok"
+
         return True
+
     except Exception:
+
         st.session_state["gist_estado"] = "error_escritura"
         return False
 
+
+# ---------------------------------------------------
+# INICIALIZAR HISTORIAL PARA TODOS LOS USUARIOS
+# ---------------------------------------------------
+
 if "historial" not in st.session_state:
-    st.session_state["historial"] = []
-    
-    st.session_state["historial"].append(registro)
 
-    guardar_historial_gist(
-       st.session_state["historial"]
-)
+    historial_gist = cargar_historial_gist()
 
-def guardar_en_historial(res: dict, huella: str = "") -> str:
-    dg = res.get("datos_generales", {})
-    numero = str(dg.get("numero_guia") or "").strip()
+    if historial_gist:
+        st.session_state["historial"] = historial_gist
+    else:
+        st.session_state["historial"] = []
+
+
+def guardar_en_historial(
+    res: dict,
+    huella: str = ""
+) -> str:
+
+    dg = res.get(
+        "datos_generales",
+        {}
+    )
+
+    numero = str(
+        dg.get("numero_guia") or ""
+    ).strip()
+
     nuevo = {
         "id": str(int(time.time() * 1000)),
-        "hora": datetime.now(HUSO_PERU).strftime("%d/%m/%Y %H:%M"),
-        "analista": st.session_state.get("usuario", ""),
+        "hora": datetime.now(
+            HUSO_PERU
+        ).strftime("%d/%m/%Y %H:%M"),
+        "analista": st.session_state.get(
+            "usuario",
+            ""
+        ),
         "numero_guia": numero or "No identificado",
-        "doc_sap": str(dg.get("doc_sap") or ""),
-        "cliente": str(dg.get("cliente") or ""),
-        "fecha": str(dg.get("fecha") or ""),
-        "huella": huella,  # identifica el archivo para no volver a gastar una solicitud de IA
+        "doc_sap": str(
+            dg.get("doc_sap") or ""
+        ),
+        "cliente": str(
+            dg.get("cliente") or ""
+        ),
+        "fecha": str(
+            dg.get("fecha") or ""
+        ),
+        "huella": huella,
         "resultado": copy.deepcopy(res),
     }
-    if numero:  # si la misma guía se analiza otra vez, se reemplaza para no duplicar
+
+    if numero:
+
         st.session_state["historial"] = [
-            h for h in st.session_state["historial"] if h["numero_guia"] != numero
+            h
+            for h in st.session_state["historial"]
+            if h.get("numero_guia") != numero
         ]
-    st.session_state["historial"].insert(0, nuevo)
-    guardar_historial_gist(st.session_state["historial"])
+
+    st.session_state["historial"].insert(
+        0,
+        nuevo
+    )
+
+    guardar_historial_gist(
+        st.session_state["historial"]
+    )
+
     return nuevo["id"]
 
 
 def abrir_historial(id_):
+
     for h in st.session_state["historial"]:
+
         if h["id"] == id_:
-            st.session_state["resultado"] = copy.deepcopy(h["resultado"])
+
+            st.session_state["resultado"] = (
+                copy.deepcopy(
+                    h["resultado"]
+                )
+            )
+
             st.session_state["actual_id"] = id_
-            st.toast("Guía cargada. Ve a la pestaña «Analizar guía» para verla y editarla.")
+
+            st.toast(
+                "Guía cargada. Ve a la pestaña «Analizar guía» para verla y editarla."
+            )
+
+            return
 
 
 def borrar_del_historial(id_):
-    st.session_state["historial"] = [h for h in st.session_state["historial"] if h["id"] != id_]
+
+    st.session_state["historial"] = [
+        h
+        for h in st.session_state["historial"]
+        if h["id"] != id_
+    ]
+
     if st.session_state.get("actual_id") == id_:
-        st.session_state.pop("resultado", None)
-        st.session_state.pop("actual_id", None)
-    guardar_historial_gist(st.session_state["historial"])
+        st.session_state.pop(
+            "resultado",
+            None
+        )
+        st.session_state.pop(
+            "actual_id",
+            None
+        )
+
+    guardar_historial_gist(
+        st.session_state["historial"]
+    )
 
 
-def buscar_por_huella(huella: str):
-    """Devuelve la guía del historial analizada con el mismo archivo, o None."""
+def buscar_por_huella(
+    huella: str
+):
+
     if not huella:
         return None
-    return next((h for h in st.session_state["historial"] if h.get("huella") == huella), None)
 
-
-def normalizar_busqueda(t) -> str:
-    return re.sub(r"[\s\-_]", "", str(t).lower())
-
-
-def historial_a_excel(historial) -> bytes:
-    filas = []
-    for h in historial:
-        dg = h["resultado"].get("datos_generales", {})
-        df = pd.DataFrame(h["resultado"].get("reclamos", []))
-        if df.empty:
-            continue
-        resumen = construir_resumen(df.reindex(columns=COLUMNAS))
-        for _, f in resumen.iterrows():
-            filas.append({
-                "Analista": h.get("analista", ""),
-                "Analizada el": h.get("hora", ""),
-                "Número de guía": dg.get("numero_guia", ""),
-                "DOC SAP": dg.get("doc_sap", ""),
-                "Cliente": dg.get("cliente", ""),
-                "Fecha": dg.get("fecha", ""),
-                "Medida": f["Medida"],
-                "Procedencia": f["Procedencia"],
-                "Motivo": f["Motivo"],
-                "Reclamo oficial": f.get("Reclamo oficial", ""),
-                "Cantidad total": f["Cantidad total"],
-                "Comentario": f["Comentario"],
-            })
-    salida = io.BytesIO()
-    with pd.ExcelWriter(salida, engine="openpyxl") as w:
-        pd.DataFrame(filas).to_excel(w, index=False, sheet_name="Historial")
-    return salida.getvalue()
+    return next(
+        (
+            h
+            for h in st.session_state["historial"]
+            if h.get("huella") == huella
+        ),
+        None,
+    )
 
 
 # ------------------------------------------------------------------
