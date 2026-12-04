@@ -81,6 +81,7 @@ st.set_page_config(
     layout="wide",
 )
 
+
 def logo_base64(ruta: str = "logo_siderperu.png") -> str:
     """Lee el logo del repositorio y lo devuelve en base64 ('' si el archivo aún no existe)."""
     try:
@@ -925,13 +926,15 @@ def mostrar_resultado(res: dict, clave: str, editable: bool = True):
 
 # ------------------------------------------------------------------
 # HISTORIAL PERSISTENTE Y SINCRONIZADO EN GITHUB GIST (MULTIUSUARIO)
+# (solo resultados; nunca se guardan los PDF ni las imágenes)
+# Secrets: GIST_TOKEN, GIST_ID y, opcional, GIST_FILENAME (por defecto historial_siderperu.json)
 # ------------------------------------------------------------------
 GIST_ARCHIVO_DEFECTO = "historial_siderperu.json"
 
 
 @st.cache_resource
 def _obtener_lock_gist() -> threading.RLock:
-    """Lock global compartido entre todos los hilos/usuarios en el servidor Streamlit."""
+    """Lock global compartido entre todos los usuarios conectados al servidor Streamlit."""
     return threading.RLock()
 
 
@@ -1260,7 +1263,8 @@ with tab1:
 
 
 # ===================== PESTAÑA 2: HISTORIAL =====================
-with tab2:
+@st.fragment(run_every=8)
+def renderizar_panel_historial():
     col_titulo, col_sync = st.columns([4, 1])
     with col_titulo:
         st.header("Historial de guías analizadas")
@@ -1270,13 +1274,12 @@ with tab2:
             cargar_historial_gist(forzar_remoto=True)
             st.rerun()
 
-    # Sincroniza automáticamente con GitHub Gist en cada renderizado de la pestaña
     historial = cargar_historial_gist(forzar_remoto=True)
 
     estado_gist = st.session_state.get("gist_estado", "sin_config")
     if estado_gist == "ok":
         st.caption(
-            "☁️ Sincronizado en tiempo real con GitHub Gist (historial compartido entre todos los analistas). "
+            "☁️ Sincronizado automáticamente con GitHub Gist (historial compartido entre todos los analistas). "
             "Incluye solo los resultados, nunca los archivos de las guías."
         )
     elif estado_gist == "sin_config":
@@ -1293,54 +1296,62 @@ with tab2:
 
     if not historial:
         st.info("Aún no hay guías analizadas. Analiza una en la pestaña «Analizar guía».")
-    else:
-        busqueda = st.text_input(
-            "🔎 Buscar por número de guía",
-            placeholder="Ejemplo: T001-00108985 o 108985",
-            help="También filtra por DOC SAP o cliente.",
+        return
+
+    busqueda = st.text_input(
+        "🔎 Buscar por número de guía",
+        placeholder="Ejemplo: T001-00108985 o 108985",
+        help="También filtra por DOC SAP o cliente.",
+        key="busqueda_historial_input",
+    )
+    q = normalizar_busqueda(busqueda)
+    encontradas = [
+        h for h in historial
+        if not q
+        or q in normalizar_busqueda(h.get("numero_guia", ""))
+        or q in normalizar_busqueda(h.get("doc_sap", ""))
+        or q in normalizar_busqueda(h.get("cliente", ""))
+    ]
+    st.write(f"Mostrando **{len(encontradas)}** de **{len(historial)}** guías.")
+
+    st.download_button(
+        "⬇️ Descargar historial (Excel)",
+        data=historial_a_excel(historial),
+        file_name="historial_reclamos.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        key="descargar_historial_excel",
+    )
+
+    if not encontradas:
+        st.warning("No se encontraron guías con esa búsqueda.")
+        return
+
+    for h in encontradas:
+        n = len(h.get("resultado", {}).get("reclamos", []))
+        titulo = (
+            f"{h.get('numero_guia', 'No identificado')} · "
+            f"{h.get('cliente') or 'Cliente no identificado'} · "
+            f"{h.get('fecha', '')} – {n} reclamo(s)"
         )
-        q = normalizar_busqueda(busqueda)
-        encontradas = [
-            h for h in historial
-            if not q
-            or q in normalizar_busqueda(h.get("numero_guia", ""))
-            or q in normalizar_busqueda(h.get("doc_sap", ""))
-            or q in normalizar_busqueda(h.get("cliente", ""))
-        ]
-        st.write(f"Mostrando **{len(encontradas)}** de **{len(historial)}** guías.")
+        with st.expander(titulo):
+            st.caption(f"Analizada el {h.get('hora', '')} por **{h.get('analista') or '–'}**")
+            mostrar_resultado(h["resultado"], h["id"], editable=False)
+            b1, b2 = st.columns([1, 1])
+            with b1:
+                st.button(
+                    "✏️ Abrir en «Analizar guía» para editar",
+                    key=f"abrir_{h['id']}",
+                    on_click=abrir_historial,
+                    args=(h["id"],),
+                )
+            with b2:
+                st.button(
+                    "Eliminar esta guía",
+                    key=f"borrar_{h['id']}",
+                    on_click=borrar_del_historial,
+                    args=(h["id"],),
+                )
 
-        st.download_button(
-            "⬇️ Descargar historial (Excel)",
-            data=historial_a_excel(historial),
-            file_name="historial_reclamos.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        )
 
-        if not encontradas:
-            st.warning("No se encontraron guías con esa búsqueda.")
-
-        for h in encontradas:
-            n = len(h.get("resultado", {}).get("reclamos", []))
-            titulo = (
-                f"{h.get('numero_guia', 'No identificado')} · "
-                f"{h.get('cliente') or 'Cliente no identificado'} · "
-                f"{h.get('fecha', '')} – {n} reclamo(s)"
-            )
-            with st.expander(titulo):
-                st.caption(f"Analizada el {h.get('hora', '')} por **{h.get('analista') or '–'}**")
-                mostrar_resultado(h["resultado"], h["id"], editable=False)
-                b1, b2 = st.columns([1, 1])
-                with b1:
-                    st.button(
-                        "✏️ Abrir en «Analizar guía» para editar",
-                        key=f"abrir_{h['id']}",
-                        on_click=abrir_historial,
-                        args=(h["id"],),
-                    )
-                with b2:
-                    st.button(
-                        "Eliminar esta guía",
-                        key=f"borrar_{h['id']}",
-                        on_click=borrar_del_historial,
-                        args=(h["id"],),
-                    )
+with tab2:
+    renderizar_panel_historial()
