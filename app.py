@@ -5,8 +5,10 @@ import hmac
 import io
 import json
 import re
+import threading
 import time
 import unicodedata
+import uuid
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from html import escape
@@ -922,11 +924,15 @@ def mostrar_resultado(res: dict, clave: str, editable: bool = True):
 
 
 # ------------------------------------------------------------------
-# HISTORIAL PERSISTENTE EN GITHUB GIST
-# (solo resultados; nunca se guardan los PDF ni las imágenes)
-# Secrets: GIST_TOKEN, GIST_ID y, opcional, GIST_FILENAME (por defecto historial_siderperu.json)
+# HISTORIAL PERSISTENTE Y SINCRONIZADO EN GITHUB GIST (MULTIUSUARIO)
 # ------------------------------------------------------------------
 GIST_ARCHIVO_DEFECTO = "historial_siderperu.json"
+
+
+@st.cache_resource
+def _obtener_lock_gist() -> threading.RLock:
+    """Lock global compartido entre todos los hilos/usuarios en el servidor Streamlit."""
+    return threading.RLock()
 
 
 def _gist_config():
@@ -974,103 +980,154 @@ def _gist_leer_lista(token: str, gist_id: str, nombre: str) -> list:
         with urllib.request.urlopen(req, timeout=20) as resp:
             contenido = resp.read().decode("utf-8")
     lista = json.loads(contenido) if contenido.strip() else []
-    return lista if isinstance(lista, list) else []
+    return [h for h in lista if isinstance(h, dict)] if isinstance(lista, list) else []
 
 
-def cargar_historial_gist() -> list:
-    """Carga el historial desde el Gist. Nunca rompe la app: si algo falla devuelve [] y lo registra
-    en st.session_state['gist_estado'] ('ok', 'sin_config' o 'error_lectura')."""
+def _gist_escribir_lista(token: str, gist_id: str, nombre: str, lista: list) -> None:
+    contenido = json.dumps(lista, ensure_ascii=False, default=str)
+    _gist_peticion(token, gist_id, {"files": {nombre: {"content": contenido}}})
+
+
+def cargar_historial_gist(forzar_remoto: bool = True) -> list:
+    """Lee siempre la versión más reciente del Gist para que todos los usuarios vean lo mismo."""
     cfg = _gist_config()
     if cfg is None:
         st.session_state["gist_estado"] = "sin_config"
-        return []
-    try:
-        lista = _gist_leer_lista(*cfg)
-        st.session_state["gist_estado"] = "ok"
-        st.session_state["gist_ids_conocidos"] = {h.get("id") for h in lista if isinstance(h, dict)}
-        return [h for h in lista if isinstance(h, dict)]
-    except Exception:
-        # Si no se pudo LEER, no se guardará nada para no sobrescribir el historial existente.
-        st.session_state["gist_estado"] = "error_lectura"
-        return []
+        return st.session_state.get("historial", [])
+
+    if not forzar_remoto and "historial" in st.session_state:
+        return st.session_state["historial"]
+
+    lock = _obtener_lock_gist()
+    with lock:
+        try:
+            lista = _gist_leer_lista(*cfg)
+            st.session_state["gist_estado"] = "ok"
+            st.session_state["historial"] = lista
+            return lista
+        except Exception:
+            st.session_state["gist_estado"] = "error_lectura"
+            return st.session_state.get("historial", [])
 
 
-def guardar_historial_gist(historial: list) -> bool:
-    """Guarda el historial completo en el Gist. Antes de escribir, incorpora las guías que otras
-    personas hayan agregado desde que se cargó (así no se pisan entre sí). Devuelve True si guardó."""
+def _transaccion_gist(operacion_fn) -> list:
+    """
+    Ejecuta una modificación atómica (leer -> modificar -> deduplicar -> escribir)
+    protegida por RLock para evitar sobrescrituras entre usuarios simultáneos.
+    """
     cfg = _gist_config()
-    if cfg is None or st.session_state.get("gist_estado") == "error_lectura":
-        return False
-    token, gist_id, nombre = cfg
-    try:
-        remoto = _gist_leer_lista(token, gist_id, nombre)
-        conocidos = st.session_state.get("gist_ids_conocidos", set())
-        locales = {h.get("id") for h in historial}
-        ajenas = [
-            h for h in remoto
-            if isinstance(h, dict) and h.get("id") not in conocidos and h.get("id") not in locales
-        ]
-        if ajenas:
-            historial.extend(ajenas)
-            historial.sort(key=lambda h: str(h.get("id", "")), reverse=True)
-        contenido = json.dumps(historial, ensure_ascii=False, default=str)
-        _gist_peticion(token, gist_id, {"files": {nombre: {"content": contenido}}})
-        st.session_state["gist_ids_conocidos"] = {h.get("id") for h in historial}
-        st.session_state["gist_estado"] = "ok"
-        return True
-    except Exception:
-        st.session_state["gist_estado"] = "error_escritura"
-        return False
+    lock = _obtener_lock_gist()
+    with lock:
+        if cfg is None:
+            st.session_state["gist_estado"] = "sin_config"
+            actual = st.session_state.get("historial", [])
+            nuevo = operacion_fn(copy.deepcopy(actual))
+            st.session_state["historial"] = nuevo
+            return nuevo
+
+        token, gist_id, nombre = cfg
+        try:
+            remoto = _gist_leer_lista(token, gist_id, nombre)
+            actualizado = operacion_fn(remoto)
+
+            # Deduplicación estricta por ID y por número de guía válido (conserva el más reciente)
+            vistos_ids = set()
+            vistos_guias = set()
+            limpio = []
+            for item in actualizado:
+                item_id = str(item.get("id") or "")
+                num_guia = str(item.get("numero_guia") or "").strip()
+                es_guia_valida = bool(num_guia) and num_guia.lower() not in VACIOS
+
+                if item_id in vistos_ids:
+                    continue
+                if es_guia_valida and num_guia in vistos_guias:
+                    continue
+
+                vistos_ids.add(item_id)
+                if es_guia_valida:
+                    vistos_guias.add(num_guia)
+                limpio.append(item)
+
+            _gist_escribir_lista(token, gist_id, nombre, limpio)
+            st.session_state["historial"] = limpio
+            st.session_state["gist_estado"] = "ok"
+            return limpio
+        except Exception:
+            st.session_state["gist_estado"] = "error_escritura"
+            return st.session_state.get("historial", [])
 
 
 if "historial" not in st.session_state:
-    st.session_state["historial"] = cargar_historial_gist()
+    cargar_historial_gist(forzar_remoto=True)
 
 
 def guardar_en_historial(res: dict, huella: str = "") -> str:
     dg = res.get("datos_generales", {})
     numero = str(dg.get("numero_guia") or "").strip()
+    nuevo_id = f"{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
     nuevo = {
-        "id": str(int(time.time() * 1000)),
+        "id": nuevo_id,
         "hora": datetime.now(HUSO_PERU).strftime("%d/%m/%Y %H:%M"),
         "analista": st.session_state.get("usuario", ""),
         "numero_guia": numero or "No identificado",
         "doc_sap": str(dg.get("doc_sap") or ""),
         "cliente": str(dg.get("cliente") or ""),
         "fecha": str(dg.get("fecha") or ""),
-        "huella": huella,  # identifica el archivo para no volver a gastar una solicitud de IA
+        "huella": huella,
         "resultado": copy.deepcopy(res),
     }
-    if numero:  # si la misma guía se analiza otra vez, se reemplaza para no duplicar
-        st.session_state["historial"] = [
-            h for h in st.session_state["historial"] if h["numero_guia"] != numero
-        ]
-    st.session_state["historial"].insert(0, nuevo)
-    guardar_historial_gist(st.session_state["historial"])
-    return nuevo["id"]
+
+    def _insertar(lista_remota: list) -> list:
+        filtrada = lista_remota
+        if numero and numero.lower() not in VACIOS:
+            filtrada = [h for h in lista_remota if str(h.get("numero_guia") or "").strip() != numero]
+        if huella:
+            filtrada = [h for h in filtrada if h.get("huella") != huella]
+        filtrada.insert(0, nuevo)
+        return filtrada
+
+    _transaccion_gist(_insertar)
+    return nuevo_id
+
+
+def actualizar_reclamos_en_historial(id_registro: str, nuevos_reclamos: list) -> None:
+    def _actualizar(lista_remota: list) -> list:
+        for h in lista_remota:
+            if h.get("id") == id_registro:
+                h.setdefault("resultado", {})["reclamos"] = copy.deepcopy(nuevos_reclamos)
+                break
+        return lista_remota
+
+    _transaccion_gist(_actualizar)
 
 
 def abrir_historial(id_):
-    for h in st.session_state["historial"]:
-        if h["id"] == id_:
+    historial_actual = cargar_historial_gist(forzar_remoto=True)
+    for h in historial_actual:
+        if h.get("id") == id_:
             st.session_state["resultado"] = copy.deepcopy(h["resultado"])
             st.session_state["actual_id"] = id_
             st.toast("Guía cargada. Ve a la pestaña «Analizar guía» para verla y editarla.")
+            return
 
 
 def borrar_del_historial(id_):
-    st.session_state["historial"] = [h for h in st.session_state["historial"] if h["id"] != id_]
+    def _eliminar(lista_remota: list) -> list:
+        return [h for h in lista_remota if h.get("id") != id_]
+
+    _transaccion_gist(_eliminar)
     if st.session_state.get("actual_id") == id_:
         st.session_state.pop("resultado", None)
         st.session_state.pop("actual_id", None)
-    guardar_historial_gist(st.session_state["historial"])
 
 
 def buscar_por_huella(huella: str):
-    """Devuelve la guía del historial analizada con el mismo archivo, o None."""
+    """Consulta el historial actualizado en Gist para reutilizar análisis previos de cualquier usuario."""
     if not huella:
         return None
-    return next((h for h in st.session_state["historial"] if h.get("huella") == huella), None)
+    historial_actual = cargar_historial_gist(forzar_remoto=True)
+    return next((h for h in historial_actual if h.get("huella") == huella), None)
 
 
 def normalizar_busqueda(t) -> str:
@@ -1080,8 +1137,8 @@ def normalizar_busqueda(t) -> str:
 def historial_a_excel(historial) -> bytes:
     filas = []
     for h in historial:
-        dg = h["resultado"].get("datos_generales", {})
-        df = pd.DataFrame(h["resultado"].get("reclamos", []))
+        dg = h.get("resultado", {}).get("datos_generales", {})
+        df = pd.DataFrame(h.get("resultado", {}).get("reclamos", []))
         if df.empty:
             continue
         resumen = construir_resumen(df.reindex(columns=COLUMNAS))
@@ -1110,6 +1167,7 @@ def historial_a_excel(historial) -> bytes:
 # PESTAÑAS
 # ------------------------------------------------------------------
 tab1, tab2 = st.tabs(["📄 Analizar guía", "🕘 Historial"])
+
 
 # ===================== PESTAÑA 1: ANALIZAR =====================
 def _reclamos_normalizados(lista) -> list:
@@ -1152,14 +1210,14 @@ with tab1:
 
     st.header("2. Analizar documento")
 
-    # Si este mismo archivo ya se analizó, se reutiliza el resultado y NO se gasta una solicitud de IA
     huella = hashlib.sha256(archivo.getvalue()).hexdigest() if archivo else ""
-    previo = buscar_por_huella(huella)
+    previo = buscar_por_huella(huella) if archivo else None
     forzar = False
     if previo:
+        analista_previo = previo.get("analista") or "otro usuario"
         st.info(
-            f"Esta guía ya fue analizada el {previo['hora']}. Se reutilizará el resultado guardado, "
-            "sin gastar una solicitud de IA."
+            f"Esta guía ya fue analizada el {previo['hora']} por **{analista_previo}**. "
+            "Se reutilizará el resultado guardado, sin gastar una solicitud de IA."
         )
         forzar = st.checkbox("Volver a analizar de todos modos", key="forzar_analisis")
 
@@ -1190,23 +1248,35 @@ with tab1:
         st.header("3. Resultados")
         actual = st.session_state.get("actual_id", "actual")
         df_editado = mostrar_resultado(res, actual, editable=True)
-        # Las correcciones del analista también se guardan en el historial (y en el Gist)
         if not df_editado.empty:
             nuevos = _reclamos_normalizados(df_editado.to_dict("records"))
-            for h in st.session_state["historial"]:
-                if h["id"] == actual and _reclamos_normalizados(h["resultado"].get("reclamos", [])) != nuevos:
-                    h["resultado"]["reclamos"] = nuevos
-                    guardar_historial_gist(st.session_state["historial"])
+            registro_local = next(
+                (h for h in st.session_state.get("historial", []) if h.get("id") == actual), None
+            )
+            if registro_local and _reclamos_normalizados(
+                registro_local.get("resultado", {}).get("reclamos", [])
+            ) != nuevos:
+                actualizar_reclamos_en_historial(actual, nuevos)
+
 
 # ===================== PESTAÑA 2: HISTORIAL =====================
 with tab2:
-    st.header("Historial de guías analizadas")
-    historial = st.session_state["historial"]
+    col_titulo, col_sync = st.columns([4, 1])
+    with col_titulo:
+        st.header("Historial de guías analizadas")
+    with col_sync:
+        st.write("")
+        if st.button("🔄 Actualizar", key="btn_sync_historial", help="Sincronizar guías analizadas por otros usuarios"):
+            cargar_historial_gist(forzar_remoto=True)
+            st.rerun()
+
+    # Sincroniza automáticamente con GitHub Gist en cada renderizado de la pestaña
+    historial = cargar_historial_gist(forzar_remoto=True)
 
     estado_gist = st.session_state.get("gist_estado", "sin_config")
     if estado_gist == "ok":
         st.caption(
-            "☁️ El historial se guarda en GitHub Gist y se conserva al recargar la página. "
+            "☁️ Sincronizado en tiempo real con GitHub Gist (historial compartido entre todos los analistas). "
             "Incluye solo los resultados, nunca los archivos de las guías."
         )
     elif estado_gist == "sin_config":
@@ -1216,8 +1286,7 @@ with tab2:
         )
     elif estado_gist == "error_lectura":
         st.warning(
-            "No se pudo leer el historial guardado en GitHub Gist. Para no sobrescribirlo, "
-            "no se guardarán cambios hasta que recargues la página."
+            "No se pudo conectar con GitHub Gist en este momento. Mostrando la última copia en caché."
         )
     else:
         st.warning("No se pudo guardar el último cambio en GitHub Gist. Se volverá a intentar en el siguiente cambio.")
@@ -1251,10 +1320,14 @@ with tab2:
             st.warning("No se encontraron guías con esa búsqueda.")
 
         for h in encontradas:
-            n = len(h["resultado"].get("reclamos", []))
-            titulo = f"{h['numero_guia']} · {h.get('cliente') or 'Cliente no identificado'} · {h.get('fecha', '')} – {n} reclamo(s)"
+            n = len(h.get("resultado", {}).get("reclamos", []))
+            titulo = (
+                f"{h.get('numero_guia', 'No identificado')} · "
+                f"{h.get('cliente') or 'Cliente no identificado'} · "
+                f"{h.get('fecha', '')} – {n} reclamo(s)"
+            )
             with st.expander(titulo):
-                st.caption(f"Analizada el {h.get('hora', '')} por {h.get('analista') or '–'}")
+                st.caption(f"Analizada el {h.get('hora', '')} por **{h.get('analista') or '–'}**")
                 mostrar_resultado(h["resultado"], h["id"], editable=False)
                 b1, b2 = st.columns([1, 1])
                 with b1:
