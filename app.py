@@ -62,6 +62,13 @@ MATRIZ_RECLAMOS = {
     },
 }
 
+# Regla exclusiva para TUBOS
+REGLA_TUBOS = {
+    "motivo": "Faltante",
+    "reclamo_oficial": "Faltante de Material [L]",
+    "area": "LOGÍSTICA",
+}
+
 COLUMNAS = [
     "codigo_sap", "producto", "medida", "procedencia", "motivo",
     "reclamo_oficial", "lote", "paquete", "cantidad", "area", "origen",
@@ -300,6 +307,7 @@ REGLAS:
 - Interpretación: "mocha/mochas" = barras cortas (motivo "Barra corta"); "faltante"/"UND faltantes" =
   unidades no recibidas (motivo "Faltante"); "sobrante" = producto recibido en exceso (motivo "Sobrante").
   Reconoce abreviaturas y errores ortográficos cuando el contexto lo permita.
+- Para TUBOS (productos cuya descripción indica tubo o tubería), el único motivo válido es "Faltante".
 - Una guía puede tener varios motivos; una misma medida puede tener varios motivos.
 - NO mezcles barras cortas con faltantes. NO confundas cantidad despachada con cantidad reclamada.
 - Escribe la medida tal como aparece en el documento (no conviertas entre pulgadas y milímetros).
@@ -386,7 +394,7 @@ def normalizar_medida(m) -> str:
 def clasificar_tipo_producto(producto: str, reclamo_oficial: str = "") -> str:
     """Clasifica el producto en Tubos, Varillas u Otros según su descripción y denominación."""
     texto = sin_tildes(f"{producto} {reclamo_oficial}")
-    if any(k in texto for k in ("tubo", "tub.", "tub ", "tuberia", "caneria")):
+    if any(k in texto for k in ("tubo", "tub.", "tub ", "tuberia", "caneria")) or "faltante de material [l]" in texto:
         return "Tubos"
     if any(k in texto for k in ("varilla", "barra", "bc ", "bc-", "corrug", "alambron")):
         return "Varillas"
@@ -572,7 +580,17 @@ def procedencia_oficial(p) -> str:
 
 
 def aplicar_matriz(reclamos) -> None:
+    """Aplica la matriz oficial y la regla exclusiva de Tubos ('Faltante de Material [L]')."""
     for r in reclamos:
+        es_tubo = clasificar_tipo_producto(r.get("producto", ""), r.get("reclamo_oficial", "")) == "Tubos"
+        if es_tubo:
+            r["motivo"] = REGLA_TUBOS["motivo"]
+            r["reclamo_oficial"] = REGLA_TUBOS["reclamo_oficial"]
+            r["area"] = REGLA_TUBOS["area"]
+            if not es_vacio(r.get("procedencia")):
+                r["procedencia"] = procedencia_oficial(r.get("procedencia", ""))
+            continue
+
         regla = MATRIZ_RECLAMOS.get(procedencia_oficial(r.get("procedencia", "")))
         if not regla:
             continue
@@ -657,7 +675,9 @@ def procesar_resultado(res: dict, cat) -> dict:
     avisos += revisar_paquetes(reclamos)
 
     for i, r in enumerate(reclamos, start=1):
-        if es_vacio(r.get("motivo")):
+        if clasificar_tipo_producto(r.get("producto", ""), r.get("reclamo_oficial", "")) == "Tubos":
+            r["motivo"] = REGLA_TUBOS["motivo"]
+        elif es_vacio(r.get("motivo")):
             r["motivo"] = MOTIVO_POR_DEFECTO
             avisos.append(
                 f"Fila {i}: la guía no indica el motivo; se asignó '{MOTIVO_POR_DEFECTO}' "
@@ -766,6 +786,15 @@ def construir_resumen(df: pd.DataFrame) -> pd.DataFrame:
         return pd.DataFrame()
     if "reclamo_oficial" not in d.columns:
         d["reclamo_oficial"] = ""
+    if "producto" not in d.columns:
+        d["producto"] = ""
+
+    # Asegura regla de Tubos incluso si el analista agregó una fila manual de tubo en la tabla
+    for idx, fila in d.iterrows():
+        if clasificar_tipo_producto(fila.get("producto", ""), fila.get("reclamo_oficial", "")) == "Tubos":
+            d.at[idx, "motivo"] = REGLA_TUBOS["motivo"]
+            d.at[idx, "reclamo_oficial"] = REGLA_TUBOS["reclamo_oficial"]
+
     d["medida_oficial"] = d["medida"].apply(normalizar_medida)
     d["motivo"] = d["motivo"].apply(normalizar_motivo)
 
@@ -1158,6 +1187,11 @@ tab1, tab2, tab3 = st.tabs(["📄 Analizar guía", "🕘 Historial", "📊 Repor
 # ===================== PESTAÑA 1: ANALIZAR =====================
 def _reclamos_normalizados(lista) -> list:
     df = pd.DataFrame(lista).reindex(columns=COLUMNAS)
+    for idx, fila in df.iterrows():
+        if clasificar_tipo_producto(fila.get("producto", ""), fila.get("reclamo_oficial", "")) == "Tubos":
+            df.at[idx, "motivo"] = REGLA_TUBOS["motivo"]
+            df.at[idx, "reclamo_oficial"] = REGLA_TUBOS["reclamo_oficial"]
+            df.at[idx, "area"] = REGLA_TUBOS["area"]
     return df.astype(object).where(df.notna(), "").to_dict("records")
 
 
@@ -1412,7 +1446,6 @@ def renderizar_panel_reportes():
         st.warning(f"No se encontraron guías reclamadas para el **{etiqueta_periodo}** bajo el criterio seleccionado.")
         return
 
-    # Consolidar reclamos de las guías filtradas
     registros = []
     resumen_guias = []
     for h in guias_filtradas:
@@ -1422,10 +1455,19 @@ def renderizar_panel_reportes():
             cant = pd.to_numeric(r.get("cantidad"), errors="coerce")
             cant_val = int(cant) if pd.notna(cant) else 0
             total_guia += cant_val
-            motivo = normalizar_motivo(r.get("motivo", "")) or "No identificado"
             prod = str(r.get("producto") or "").strip()
             oficial = str(r.get("reclamo_oficial") or "").strip()
             tipo_prod = clasificar_tipo_producto(prod, oficial)
+
+            if tipo_prod == "Tubos":
+                motivo = REGLA_TUBOS["motivo"]
+                reclamo_mostrar = REGLA_TUBOS["reclamo_oficial"]
+                area_mostrar = REGLA_TUBOS["area"]
+            else:
+                motivo = normalizar_motivo(r.get("motivo", "")) or "No identificado"
+                reclamo_mostrar = oficial or motivo
+                area_mostrar = str(r.get("area") or "Pendiente").strip()
+
             registros.append({
                 "Guía": h.get("numero_guia", "No identificado"),
                 "Cliente": h.get("cliente", ""),
@@ -1434,8 +1476,9 @@ def renderizar_panel_reportes():
                 "Producto": prod or "Sin descripción",
                 "Medida": normalizar_medida(r.get("medida", "")) or "Sin medida",
                 "Motivo": motivo,
+                "Reclamo oficial": reclamo_mostrar,
                 "Procedencia": procedencia_oficial(r.get("procedencia", "")) or "PENDIENTE",
-                "Área": str(r.get("area") or "Pendiente").strip(),
+                "Área": area_mostrar,
                 "Cantidad": cant_val,
             })
         resumen_guias.append({
@@ -1450,7 +1493,6 @@ def renderizar_panel_reportes():
 
     df_rep = pd.DataFrame(registros)
 
-    # Cálculos principales
     total_guias = len(guias_filtradas)
     total_unidades = int(df_rep["Cantidad"].sum()) if not df_rep.empty else 0
 
@@ -1463,7 +1505,6 @@ def renderizar_panel_reportes():
     var_faltantes = int(df_varillas[df_varillas["Motivo"] == "Faltante"]["Cantidad"].sum()) if not df_varillas.empty else 0
     total_tubos = int(df_tubos["Cantidad"].sum()) if not df_tubos.empty else 0
 
-    # KPIs superiores
     k1, k2, k3, k4 = st.columns(4)
     k1.metric("Guías reclamadas", f"{total_guias}")
     k2.metric("Total unidades reclamadas", f"{total_unidades}")
@@ -1473,11 +1514,15 @@ def renderizar_panel_reportes():
         delta=f"Faltantes: {var_faltantes} · Cortas: {var_cortas}",
         delta_color="off",
     )
-    k4.metric("Tubos reclamados", f"{total_tubos}")
+    k4.metric(
+        "Tubos reclamados",
+        f"{total_tubos}",
+        delta=f"{REGLA_TUBOS['reclamo_oficial']}",
+        delta_color="off",
+    )
 
     st.divider()
 
-    # Resumen detallado: Varillas vs Tubos
     st.subheader("1. Resumen por familia de producto (Varillas y Tubos)")
     col_var, col_tub = st.columns(2)
 
@@ -1512,19 +1557,17 @@ def renderizar_panel_reportes():
             st.dataframe(res_var_medida, width="stretch", hide_index=True)
 
     with col_tub:
-        st.markdown("#### 🛠️ Tubos")
+        st.markdown(f"#### 🛠️ Tubos ({REGLA_TUBOS['reclamo_oficial']})")
         if df_tubos.empty:
             st.info("No hubo reclamos de tubos en esta fecha.")
         else:
-            res_tub_motivo = (
-                df_tubos.groupby("Motivo", as_index=False)["Cantidad"]
-                .sum()
-                .rename(columns={"Cantidad": "Unidades"})
-            )
-            st.dataframe(res_tub_motivo, width="stretch", hide_index=True)
+            res_tub_total = pd.DataFrame([
+                {"Reclamo oficial": REGLA_TUBOS["reclamo_oficial"], "Unidades": total_tubos}
+            ])
+            st.dataframe(res_tub_total, width="stretch", hide_index=True)
 
             res_tub_medida = (
-                df_tubos.groupby(["Medida", "Motivo"], as_index=False)["Cantidad"]
+                df_tubos.groupby(["Medida", "Reclamo oficial"], as_index=False)["Cantidad"]
                 .sum()
                 .rename(columns={"Cantidad": "Unidades"})
             )
@@ -1541,7 +1584,6 @@ def renderizar_panel_reportes():
 
     st.divider()
 
-    # Gráficos interactivos
     st.subheader("2. Gráficos del periodo")
     if not df_rep.empty and total_unidades > 0:
         g1, g2 = st.columns(2)
@@ -1636,7 +1678,6 @@ def renderizar_panel_reportes():
 
     st.divider()
 
-    # Listado de guías del día y exportación
     st.subheader(f"3. Guías reclamadas ({total_guias})")
     df_guias_dia = pd.DataFrame(resumen_guias)
     st.dataframe(df_guias_dia, width="stretch", hide_index=True)
