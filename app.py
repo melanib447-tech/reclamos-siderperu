@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from html import escape
 from pathlib import Path
 
+import altair as alt
 import pandas as pd
 import streamlit as st
 from google import genai
@@ -22,9 +23,6 @@ from google.genai import types
 # ------------------------------------------------------------------
 # CONFIGURACIÓN
 # ------------------------------------------------------------------
-# Modelos activos, en orden de preferencia. Si el primero agota su cuota diaria o está saturado,
-# se usa el segundo (cada modelo tiene su propio límite diario, por eso se multiplican los usos).
-# OJO: el modelo "lite" lee peor la letra manuscrita; si se usa, la app lo avisa en Validación.
 MODELOS = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
 MAX_REINTENTOS = 2   # intentos por modelo ante alta demanda (503) o límite por minuto
 ESPERAS = [2, 4]     # segundos de espera entre intentos
@@ -44,17 +42,10 @@ MOTIVOS_EQUIV = {
     "Sobrante": ["sobrante", "sobrantes"],
 }
 
-# Para medidas que NO estén en el catálogo Excel (opcional). Ejemplo:
-# CATALOGO_MANUAL = {
-#     "1/4": {"cod": "CODIGO_SAP_REAL", "producto": "NOMBRE REAL DEL PRODUCTO", "procedencia": "NACIONAL"},
-# }
 CATALOGO_MANUAL = {}
 
 # ------------------------------------------------------------------
-# MATRIZ OFICIAL DE RECLAMOS  (EDÍTALA AQUÍ)
-# Para cada procedencia: el área responsable y el nombre oficial del reclamo según el motivo.
-# Escribe los textos EXACTAMENTE como están en la matriz de SIDERPERÚ, entre comillas.
-# Las claves "Faltante", "Barra corta" y "Sobrante" no se cambian.
+# MATRIZ OFICIAL DE RECLAMOS
 # ------------------------------------------------------------------
 MATRIZ_RECLAMOS = {
     "NACIONAL": {
@@ -63,7 +54,7 @@ MATRIZ_RECLAMOS = {
         "Barra corta": "Barra Corta",
         "Sobrante": "Sobrantes de Producto [C]",
     },
-    "IMPORTADO": {  # CONFIRMAR: esta fila (LOGÍSTICA) se asumió como IMPORTADO
+    "IMPORTADO": {
         "area": "LOGÍSTICA",
         "Faltante": "Error de estandarizado (Faltante)",
         "Barra corta": "Error de estandarizado (Corta)",
@@ -71,7 +62,10 @@ MATRIZ_RECLAMOS = {
     },
 }
 
-COLUMNAS = ["codigo_sap", "producto", "medida", "procedencia", "motivo", "reclamo_oficial", "lote", "paquete", "cantidad", "area", "origen"]
+COLUMNAS = [
+    "codigo_sap", "producto", "medida", "procedencia", "motivo",
+    "reclamo_oficial", "lote", "paquete", "cantidad", "area", "origen",
+]
 VACIOS = ("", "pendiente de validación", "pendiente de validacion", "no identificado", "nan", "none")
 HUSO_PERU = timezone(timedelta(hours=-5))
 
@@ -115,6 +109,16 @@ h2, h3 {
     font-size: 1.05rem;
 }
 
+/* ---------- Tarjetas KPI ---------- */
+[data-testid="stMetric"] {
+    background-color: #FFFFFF;
+    border: 1px solid #DCE3EC;
+    border-left: 5px solid #0B2559;
+    border-radius: 8px;
+    padding: 12px 16px;
+    box-shadow: 0 2px 6px rgba(8, 26, 62, 0.06);
+}
+
 /* ---------- Encabezado con logo a la izquierda ---------- */
 .sider-header {
     background: linear-gradient(90deg, #081A3E 0%, #0E295E 100%);
@@ -154,18 +158,16 @@ h2, h3 {
     line-height: 1.35 !important;
 }
 
-/* Todo el texto dentro del encabezado azul va en blanco */
 .sider-header, .sider-header *, .sider-header h1, .sider-header h2, .sider-header h3,
 .sider-header p, .sider-header span, .sider-header div,
 .sider-header-text, .sider-header-text * {
     color: #FFFFFF !important;
 }
-/* ...excepto el rótulo de respaldo dentro de la caja blanca del logo */
 .sider-header .sider-logo-box, .sider-header .sider-logo-box * {
     color: #D90429 !important;
 }
 
-/* ---------- Botones: azul con texto blanco; al pasar el cursor, rojo SIDERPERÚ ---------- */
+/* ---------- Botones ---------- */
 .stButton > button, .stDownloadButton > button,
 [data-testid="stFormSubmitButton"] > button, [data-testid="stFileUploader"] button {
     background-color: #0B2559 !important;
@@ -215,14 +217,13 @@ st.markdown(
 )
 
 # ------------------------------------------------------------------
-# ACCESO CON USUARIO Y CONTRASEÑA (las cuentas se definen en Secrets)
+# ACCESO CON USUARIO Y CONTRASEÑA
 # ------------------------------------------------------------------
 MAX_INTENTOS = 5
 SEGUNDOS_BLOQUEO = 60
 
 
 def usuarios_configurados() -> dict:
-    """Lee [usuarios] de los Secrets. Devuelve {usuario_en_minusculas: contraseña}."""
     try:
         return {str(k).strip().lower(): str(v) for k, v in dict(st.secrets["usuarios"]).items()}
     except Exception:
@@ -232,13 +233,13 @@ def usuarios_configurados() -> dict:
 def verificar_credenciales(usuario: str, clave: str) -> bool:
     esperado = usuarios_configurados().get(usuario.strip().lower())
     if esperado is None:
-        hmac.compare_digest(b"x", b"y")  # tiempo parecido si el usuario no existe
+        hmac.compare_digest(b"x", b"y")
         return False
     return hmac.compare_digest(clave.encode("utf-8"), esperado.encode("utf-8"))
 
 
 def cerrar_sesion():
-    st.session_state.clear()  # borra también el historial y los resultados de esa sesión
+    st.session_state.clear()
 
 
 def pantalla_login():
@@ -369,7 +370,6 @@ def normalizar_motivo(m) -> str:
 
 
 def clave_medida(m) -> str:
-    """Clave común: 6 mm, 6.0 mm, 1/4 y 1/4" dan la misma clave."""
     t = re.sub(r'[\s"”″“\']', "", str(m).lower()).replace(",", ".")
     mm = re.fullmatch(r"[ø⌀]?(\d+(?:\.\d+)?)(mm)?", t)
     if mm:
@@ -381,6 +381,16 @@ def clave_medida(m) -> str:
 
 def normalizar_medida(m) -> str:
     return EQUIVALENCIAS.get(clave_medida(m), str(m).strip())
+
+
+def clasificar_tipo_producto(producto: str, reclamo_oficial: str = "") -> str:
+    """Clasifica el producto en Tubos, Varillas u Otros según su descripción y denominación."""
+    texto = sin_tildes(f"{producto} {reclamo_oficial}")
+    if any(k in texto for k in ("tubo", "tub.", "tub ", "tuberia", "caneria")):
+        return "Tubos"
+    if any(k in texto for k in ("varilla", "barra", "bc ", "bc-", "corrug", "alambron")):
+        return "Varillas"
+    return "Otros"
 
 
 def claves_de_texto(texto) -> set:
@@ -398,20 +408,12 @@ def claves_de_texto(texto) -> set:
 
 
 def largos(texto) -> set:
-    """Largos en mm que aparecen en un texto (ej. x9000mm o x9m -> 9000)."""
     s = set()
     for n, u in re.findall(r"(\d+(?:\.\d+)?)\s*(mm|m)\b", str(texto).lower()):
         v = float(n) * (1000 if u == "m" else 1)
         if v >= 1000:
             s.add(int(v))
     return s
-
-
-def buscar_col(df, palabras):
-    for col in df.columns:
-        if any(p in sin_tildes(col) for p in palabras):
-            return col
-    return None
 
 
 # ------------------------------------------------------------------
@@ -431,7 +433,6 @@ def cargar_catalogo(archivo) -> pd.DataFrame:
 
 
 def _col(df, palabras, excluir=()):
-    """Primera columna cuyo nombre (sin tildes ni mayúsculas) contiene alguna de las palabras."""
     for col in df.columns:
         if col in excluir:
             continue
@@ -441,8 +442,6 @@ def _col(df, palabras, excluir=()):
 
 
 def detectar_columnas(cat: pd.DataFrame) -> dict:
-    """Detecta qué columna del catálogo es el código, el producto, la procedencia, el área
-    y la denominación oficial del reclamo por motivo (Motivo por faltante / barra corta / sobrante)."""
     if cat.empty:
         return {}
     c_cod = _col(cat, ["sap", "codigo", "cod_", "cod "]) or _col(cat, ["sku"])
@@ -501,8 +500,6 @@ def filas_catalogo(cat: pd.DataFrame) -> list:
 
 
 def completar_desde_catalogo(reclamos, cat) -> list:
-    """Completa producto, procedencia, área y denominación oficial del reclamo desde el catálogo.
-    La búsqueda se hace en Python (exacta por código), no con la IA."""
     if cat.empty:
         return ["No se cargó el catálogo (o no se pudo leer): procedencia, área y denominación oficial quedan pendientes."]
     filas = filas_catalogo(cat)
@@ -566,7 +563,6 @@ def completar_desde_catalogo(reclamos, cat) -> list:
 
 
 def procedencia_oficial(p) -> str:
-    """Normaliza la procedencia: nacional/NACIONAL -> NACIONAL, importado/IMPORTADA -> IMPORTADO."""
     t = sin_tildes(p).strip()
     if t.startswith("nac"):
         return "NACIONAL"
@@ -576,7 +572,6 @@ def procedencia_oficial(p) -> str:
 
 
 def aplicar_matriz(reclamos) -> None:
-    """Área responsable y nombre oficial del reclamo según la matriz (procedencia + motivo)."""
     for r in reclamos:
         regla = MATRIZ_RECLAMOS.get(procedencia_oficial(r.get("procedencia", "")))
         if not regla:
@@ -590,8 +585,6 @@ def aplicar_matriz(reclamos) -> None:
 
 
 def asignar_por_items(reclamos, items) -> list:
-    """Cada reclamo toma el código y producto del ítem IMPRESO de la guía cuya descripción
-    contiene su medida (con las equivalencias, ej. 6 mm = 1/4")."""
     lista = []
     for it in items or []:
         if not isinstance(it, dict):
@@ -641,7 +634,6 @@ def _numero(v) -> str:
 
 
 def revisar_paquetes(reclamos) -> list:
-    """Avisa si la cantidad es igual al número de paquete (posible confusión PQTE = cantidad)."""
     avisos = []
     for i, r in enumerate(reclamos, start=1):
         paq = re.sub(r"\D", "", str(r.get("paquete") or ""))
@@ -658,15 +650,12 @@ def procesar_resultado(res: dict, cat) -> dict:
     reclamos = res.get("reclamos", [])
     avisos = []
 
-    # 1. Motivos: mocha/mochas = Barra corta, etc.
     for r in reclamos:
         r["motivo"] = normalizar_motivo(r.get("motivo", ""))
 
-    # 2. Código y producto según la medida (ítems impresos) y revisión de paquetes
     avisos += asignar_por_items(reclamos, res.get("items_guia", []))
     avisos += revisar_paquetes(reclamos)
 
-    # 3. Motivo por defecto si la guía no lo indica
     for i, r in enumerate(reclamos, start=1):
         if es_vacio(r.get("motivo")):
             r["motivo"] = MOTIVO_POR_DEFECTO
@@ -675,11 +664,9 @@ def procesar_resultado(res: dict, cat) -> dict:
                 "por regla configurada. Confírmalo."
             )
 
-    # 4. Procedencia, área y denominación oficial desde el catálogo
     avisos += completar_desde_catalogo(reclamos, cat)
     aplicar_matriz(reclamos)
 
-    # 5. Área: si el catálogo no la tiene, copiar de otra fila con igual procedencia y motivo
     for r in reclamos:
         if es_vacio(r.get("area")):
             vecinas = [
@@ -690,7 +677,6 @@ def procesar_resultado(res: dict, cat) -> dict:
             ]
             r["area"] = vecinas[0] if vecinas else "Pendiente de validación"
 
-    # 6. Lo que no se pudo completar queda vacío y se avisa en Validación
     for i, r in enumerate(reclamos, start=1):
         r.setdefault("reclamo_oficial", "")
         faltan = []
@@ -709,8 +695,6 @@ def procesar_resultado(res: dict, cat) -> dict:
 # IA
 # ------------------------------------------------------------------
 def analizar_con_ia(archivo_bytes: bytes, mime: str) -> dict:
-    """Envía la guía al modelo. Ante alta demanda (503) o límite por minuto espera y reintenta
-    varias veces. Si un modelo agota su cuota diaria o no existe, prueba el siguiente de MODELOS."""
     client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
     contenido = [
         types.Part.from_bytes(data=archivo_bytes, mime_type=mime),
@@ -723,7 +707,7 @@ def analizar_con_ia(archivo_bytes: bytes, mime: str) -> dict:
     )
     detalles = []
     hubo_sobrecarga = hubo_diaria = False
-    solo_temporal = True  # True mientras todos los fallos sean sobrecarga, cuota diaria o modelo inexistente
+    solo_temporal = True
     for modelo in MODELOS:
         for intento in range(1, MAX_REINTENTOS + 1):
             try:
@@ -754,7 +738,7 @@ def analizar_con_ia(archivo_bytes: bytes, mime: str) -> dict:
                 if not (diaria or no_existe or sobrecarga):
                     solo_temporal = False
                 detalles.append(f"{modelo}: {str(e)[:150]}")
-                break  # pasa al siguiente modelo
+                break
     if solo_temporal and detalles and hubo_sobrecarga:
         raise RuntimeError(
             "Google tiene alta demanda en este momento y el modelo no respondió después de varios "
@@ -775,7 +759,6 @@ def analizar_con_ia(archivo_bytes: bytes, mime: str) -> dict:
 # RESUMEN Y COMENTARIOS
 # ------------------------------------------------------------------
 def construir_resumen(df: pd.DataFrame) -> pd.DataFrame:
-    """Suma por medida + procedencia + motivo (nunca mezcla motivos)."""
     d = df.copy()
     d["cantidad_num"] = pd.to_numeric(d["cantidad"], errors="coerce")
     d = d.dropna(subset=["cantidad_num"])
@@ -814,7 +797,7 @@ def construir_resumen(df: pd.DataFrame) -> pd.DataFrame:
     res = res[["Medida", "Procedencia", "Motivo", "Reclamo oficial", "Cantidad total",
                "Operación", "Medidas en la guía", "Comentario"]]
     if not res["Reclamo oficial"].astype(str).str.strip().any():
-        res = res.drop(columns=["Reclamo oficial"])  # el catálogo no trae denominación oficial
+        res = res.drop(columns=["Reclamo oficial"])
     return res
 
 
@@ -838,7 +821,7 @@ def mostrar_vista_previa(archivo):
     st.markdown("**Vista previa de la guía:**")
     if archivo.type == "application/pdf":
         try:
-            import pymupdf  # PyMuPDF (debe estar en requirements.txt)
+            import pymupdf
             doc = pymupdf.open(stream=archivo.getvalue(), filetype="pdf")
             total = doc.page_count
             for n in range(min(total, MAX_PAGINAS_VISTA)):
@@ -879,7 +862,6 @@ def mostrar_datos_generales(dg: dict):
 
 
 def mostrar_resultado(res: dict, clave: str, editable: bool = True):
-    """Muestra A–E. Devuelve la tabla de reclamos (editada si editable=True)."""
     st.subheader("A. Datos generales")
     mostrar_datos_generales(res.get("datos_generales", {}))
 
@@ -905,7 +887,7 @@ def mostrar_resultado(res: dict, clave: str, editable: bool = True):
             st.subheader("D. Comentarios listos para copiar")
             comentarios = generar_comentarios(resumen)
             for c in comentarios:
-                st.code(c, language=None)  # el ícono de copiar aparece arriba a la derecha
+                st.code(c, language=None)
             if comentarios:
                 st.markdown("**Copiar todos los comentarios:**")
                 st.code("\n\n".join(comentarios), language=None)
@@ -926,20 +908,16 @@ def mostrar_resultado(res: dict, clave: str, editable: bool = True):
 
 # ------------------------------------------------------------------
 # HISTORIAL PERSISTENTE Y SINCRONIZADO EN GITHUB GIST (MULTIUSUARIO)
-# (solo resultados; nunca se guardan los PDF ni las imágenes)
-# Secrets: GIST_TOKEN, GIST_ID y, opcional, GIST_FILENAME (por defecto historial_siderperu.json)
 # ------------------------------------------------------------------
 GIST_ARCHIVO_DEFECTO = "historial_siderperu.json"
 
 
 @st.cache_resource
 def _obtener_lock_gist() -> threading.RLock:
-    """Lock global compartido entre todos los usuarios conectados al servidor Streamlit."""
     return threading.RLock()
 
 
 def _gist_config():
-    """Devuelve (token, gist_id, nombre_archivo) o None si falta algún secret."""
     try:
         token = str(st.secrets.get("GIST_TOKEN", st.secrets.get("GITHUB_TOKEN", ""))).strip()
         gist_id = str(st.secrets.get("GIST_ID", "")).strip()
@@ -952,7 +930,6 @@ def _gist_config():
 
 
 def _gist_peticion(token: str, gist_id: str, cuerpo=None) -> dict:
-    """GET del Gist (o PATCH si se envía 'cuerpo'). Lanza excepción si algo falla."""
     req = urllib.request.Request(
         f"https://api.github.com/gists/{gist_id}",
         data=json.dumps(cuerpo).encode("utf-8") if cuerpo is not None else None,
@@ -969,7 +946,6 @@ def _gist_peticion(token: str, gist_id: str, cuerpo=None) -> dict:
 
 
 def _gist_leer_lista(token: str, gist_id: str, nombre: str) -> list:
-    """Lee la lista guardada en el Gist (maneja archivos grandes que GitHub devuelve truncados)."""
     datos = _gist_peticion(token, gist_id)
     archivo = (datos.get("files") or {}).get(nombre)
     if not archivo:
@@ -992,7 +968,6 @@ def _gist_escribir_lista(token: str, gist_id: str, nombre: str, lista: list) -> 
 
 
 def cargar_historial_gist(forzar_remoto: bool = True) -> list:
-    """Lee siempre la versión más reciente del Gist para que todos los usuarios vean lo mismo."""
     cfg = _gist_config()
     if cfg is None:
         st.session_state["gist_estado"] = "sin_config"
@@ -1014,10 +989,6 @@ def cargar_historial_gist(forzar_remoto: bool = True) -> list:
 
 
 def _transaccion_gist(operacion_fn) -> list:
-    """
-    Ejecuta una modificación atómica (leer -> modificar -> deduplicar -> escribir)
-    protegida por RLock para evitar sobrescrituras entre usuarios simultáneos.
-    """
     cfg = _gist_config()
     lock = _obtener_lock_gist()
     with lock:
@@ -1033,7 +1004,6 @@ def _transaccion_gist(operacion_fn) -> list:
             remoto = _gist_leer_lista(token, gist_id, nombre)
             actualizado = operacion_fn(remoto)
 
-            # Deduplicación estricta por ID y por número de guía válido (conserva el más reciente)
             vistos_ids = set()
             vistos_guias = set()
             limpio = []
@@ -1126,7 +1096,6 @@ def borrar_del_historial(id_):
 
 
 def buscar_por_huella(huella: str):
-    """Consulta el historial actualizado en Gist para reutilizar análisis previos de cualquier usuario."""
     if not huella:
         return None
     historial_actual = cargar_historial_gist(forzar_remoto=True)
@@ -1166,15 +1135,28 @@ def historial_a_excel(historial) -> bytes:
     return salida.getvalue()
 
 
+def _parsear_fecha_registro(texto_fecha: str):
+    """Convierte 'dd/mm/yyyy HH:MM' o 'dd/mm/yyyy' o 'yyyy-mm-dd' a objeto date."""
+    t = str(texto_fecha or "").strip()
+    if not t:
+        return None
+    solo_fecha = t.split()[0]
+    for fmt in ("%d/%m/%Y", "%Y-%m-%d", "%d-%m-%Y", "%d/%m/%y"):
+        try:
+            return datetime.strptime(solo_fecha, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
 # ------------------------------------------------------------------
 # PESTAÑAS
 # ------------------------------------------------------------------
-tab1, tab2 = st.tabs(["📄 Analizar guía", "🕘 Historial"])
+tab1, tab2, tab3 = st.tabs(["📄 Analizar guía", "🕘 Historial", "📊 Reportes"])
 
 
 # ===================== PESTAÑA 1: ANALIZAR =====================
 def _reclamos_normalizados(lista) -> list:
-    """Lista de reclamos con las mismas columnas y valores vacíos que muestra la tabla editable."""
     df = pd.DataFrame(lista).reindex(columns=COLUMNAS)
     return df.astype(object).where(df.notna(), "").to_dict("records")
 
@@ -1355,3 +1337,318 @@ def renderizar_panel_historial():
 
 with tab2:
     renderizar_panel_historial()
+
+
+# ===================== PESTAÑA 3: REPORTES Y GRÁFICOS =====================
+@st.fragment(run_every=8)
+def renderizar_panel_reportes():
+    col_t, col_b = st.columns([4, 1])
+    with col_t:
+        st.header("📊 Reporte diario de reclamos")
+    with col_b:
+        st.write("")
+        if st.button("🔄 Actualizar datos", key="btn_sync_reportes"):
+            cargar_historial_gist(forzar_remoto=True)
+            st.rerun()
+
+    historial = cargar_historial_gist(forzar_remoto=True)
+    if not historial:
+        st.info("Aún no hay guías analizadas para generar estadísticas. Analiza una guía primero.")
+        return
+
+    hoy_peru = datetime.now(HUSO_PERU).date()
+    f1, f2, f3 = st.columns([1.2, 1.3, 1.5])
+    with f1:
+        modo_fecha = st.radio(
+            "Tipo de filtro",
+            ["Un día específico", "Rango de fechas"],
+            horizontal=True,
+            key="rep_modo_fecha",
+        )
+    with f2:
+        if modo_fecha == "Un día específico":
+            fecha_sel = st.date_input(
+                "Selecciona la fecha",
+                value=hoy_peru,
+                format="DD/MM/YYYY",
+                key="rep_fecha_unica",
+            )
+            fecha_ini, fecha_fin = fecha_sel, fecha_sel
+        else:
+            rango = st.date_input(
+                "Selecciona el rango",
+                value=(hoy_peru, hoy_peru),
+                format="DD/MM/YYYY",
+                key="rep_rango_fechas",
+            )
+            if isinstance(rango, tuple) and len(rango) == 2:
+                fecha_ini, fecha_fin = rango
+            elif isinstance(rango, tuple) and len(rango) == 1:
+                fecha_ini = fecha_fin = rango[0]
+            else:
+                fecha_ini = fecha_fin = rango
+    with f3:
+        criterio_fecha = st.selectbox(
+            "Filtrar por",
+            ["Fecha de análisis (registro)", "Fecha de emisión de la guía"],
+            key="rep_criterio_fecha",
+        )
+
+    guias_filtradas = []
+    for h in historial:
+        campo_fecha = h.get("hora", "") if criterio_fecha.startswith("Fecha de análisis") else h.get("fecha", "")
+        dt = _parsear_fecha_registro(campo_fecha)
+        if dt and fecha_ini <= dt <= fecha_fin:
+            guias_filtradas.append(h)
+
+    etiqueta_periodo = (
+        fecha_ini.strftime("%d/%m/%Y")
+        if fecha_ini == fecha_fin
+        else f"{fecha_ini.strftime('%d/%m/%Y')} al {fecha_fin.strftime('%d/%m/%Y')}"
+    )
+    st.caption(f"☁️ Datos sincronizados automáticamente con GitHub Gist · Periodo consultado: **{etiqueta_periodo}**")
+
+    if not guias_filtradas:
+        st.warning(f"No se encontraron guías reclamadas para el **{etiqueta_periodo}** bajo el criterio seleccionado.")
+        return
+
+    # Consolidar reclamos de las guías filtradas
+    registros = []
+    resumen_guias = []
+    for h in guias_filtradas:
+        reclamos = h.get("resultado", {}).get("reclamos", [])
+        total_guia = 0
+        for r in reclamos:
+            cant = pd.to_numeric(r.get("cantidad"), errors="coerce")
+            cant_val = int(cant) if pd.notna(cant) else 0
+            total_guia += cant_val
+            motivo = normalizar_motivo(r.get("motivo", "")) or "No identificado"
+            prod = str(r.get("producto") or "").strip()
+            oficial = str(r.get("reclamo_oficial") or "").strip()
+            tipo_prod = clasificar_tipo_producto(prod, oficial)
+            registros.append({
+                "Guía": h.get("numero_guia", "No identificado"),
+                "Cliente": h.get("cliente", ""),
+                "Analista": h.get("analista", ""),
+                "Tipo producto": tipo_prod,
+                "Producto": prod or "Sin descripción",
+                "Medida": normalizar_medida(r.get("medida", "")) or "Sin medida",
+                "Motivo": motivo,
+                "Procedencia": procedencia_oficial(r.get("procedencia", "")) or "PENDIENTE",
+                "Área": str(r.get("area") or "Pendiente").strip(),
+                "Cantidad": cant_val,
+            })
+        resumen_guias.append({
+            "Número de guía": h.get("numero_guia", "No identificado"),
+            "DOC SAP": h.get("doc_sap", ""),
+            "Cliente": h.get("cliente", ""),
+            "Fecha guía": h.get("fecha", ""),
+            "Registrada el": h.get("hora", ""),
+            "Analista": h.get("analista", ""),
+            "Total unidades reclamadas": total_guia,
+        })
+
+    df_rep = pd.DataFrame(registros)
+
+    # Cálculos principales
+    total_guias = len(guias_filtradas)
+    total_unidades = int(df_rep["Cantidad"].sum()) if not df_rep.empty else 0
+
+    df_varillas = df_rep[df_rep["Tipo producto"] == "Varillas"] if not df_rep.empty else pd.DataFrame()
+    df_tubos = df_rep[df_rep["Tipo producto"] == "Tubos"] if not df_rep.empty else pd.DataFrame()
+    df_otros = df_rep[df_rep["Tipo producto"] == "Otros"] if not df_rep.empty else pd.DataFrame()
+
+    total_varillas = int(df_varillas["Cantidad"].sum()) if not df_varillas.empty else 0
+    var_cortas = int(df_varillas[df_varillas["Motivo"] == "Barra corta"]["Cantidad"].sum()) if not df_varillas.empty else 0
+    var_faltantes = int(df_varillas[df_varillas["Motivo"] == "Faltante"]["Cantidad"].sum()) if not df_varillas.empty else 0
+    total_tubos = int(df_tubos["Cantidad"].sum()) if not df_tubos.empty else 0
+
+    # KPIs superiores
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Guías reclamadas", f"{total_guias}")
+    k2.metric("Total unidades reclamadas", f"{total_unidades}")
+    k3.metric(
+        "Varillas reclamadas",
+        f"{total_varillas}",
+        delta=f"Faltantes: {var_faltantes} · Cortas: {var_cortas}",
+        delta_color="off",
+    )
+    k4.metric("Tubos reclamados", f"{total_tubos}")
+
+    st.divider()
+
+    # Resumen detallado: Varillas vs Tubos
+    st.subheader("1. Resumen por familia de producto (Varillas y Tubos)")
+    col_var, col_tub = st.columns(2)
+
+    with col_var:
+        st.markdown("#### 🔩 Varillas (Barras cortas y Faltantes)")
+        if df_varillas.empty:
+            st.info("No hubo reclamos de varillas en esta fecha.")
+        else:
+            res_var_motivo = (
+                df_varillas.groupby("Motivo", as_index=False)["Cantidad"]
+                .sum()
+                .rename(columns={"Cantidad": "Unidades"})
+            )
+            st.dataframe(res_var_motivo, width="stretch", hide_index=True)
+
+            res_var_medida = (
+                df_varillas.pivot_table(
+                    index="Medida",
+                    columns="Motivo",
+                    values="Cantidad",
+                    aggfunc="sum",
+                    fill_value=0,
+                )
+                .reset_index()
+            )
+            for col_req in ("Faltante", "Barra corta"):
+                if col_req not in res_var_medida.columns:
+                    res_var_medida[col_req] = 0
+            cols_num = [c for c in res_var_medida.columns if c != "Medida"]
+            res_var_medida["Total"] = res_var_medida[cols_num].sum(axis=1)
+            st.caption("Detalle de varillas por medida:")
+            st.dataframe(res_var_medida, width="stretch", hide_index=True)
+
+    with col_tub:
+        st.markdown("#### 🛠️ Tubos")
+        if df_tubos.empty:
+            st.info("No hubo reclamos de tubos en esta fecha.")
+        else:
+            res_tub_motivo = (
+                df_tubos.groupby("Motivo", as_index=False)["Cantidad"]
+                .sum()
+                .rename(columns={"Cantidad": "Unidades"})
+            )
+            st.dataframe(res_tub_motivo, width="stretch", hide_index=True)
+
+            res_tub_medida = (
+                df_tubos.groupby(["Medida", "Motivo"], as_index=False)["Cantidad"]
+                .sum()
+                .rename(columns={"Cantidad": "Unidades"})
+            )
+            st.caption("Detalle de tubos por medida:")
+            st.dataframe(res_tub_medida, width="stretch", hide_index=True)
+
+    if not df_otros.empty:
+        with st.expander(f"Ver otros productos sin clasificar como tubo o varilla ({int(df_otros['Cantidad'].sum())} und.)"):
+            st.dataframe(
+                df_otros.groupby(["Producto", "Medida", "Motivo"], as_index=False)["Cantidad"].sum(),
+                width="stretch",
+                hide_index=True,
+            )
+
+    st.divider()
+
+    # Gráficos interactivos
+    st.subheader("2. Gráficos del periodo")
+    if not df_rep.empty and total_unidades > 0:
+        g1, g2 = st.columns(2)
+
+        with g1:
+            st.markdown("**Varillas vs. Tubos según motivo de reclamo**")
+            datos_g1 = (
+                df_rep.groupby(["Tipo producto", "Motivo"], as_index=False)["Cantidad"]
+                .sum()
+            )
+            escala_motivos = alt.Scale(
+                domain=["Faltante", "Barra corta", "Sobrante"],
+                range=["#0B2559", "#D90429", "#0D9488"],
+            )
+            barras_g1 = (
+                alt.Chart(datos_g1)
+                .mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4)
+                .encode(
+                    x=alt.X("Tipo producto:N", title="Familia de producto", axis=alt.Axis(labelAngle=0)),
+                    y=alt.Y("Cantidad:Q", title="Unidades reclamadas"),
+                    xOffset="Motivo:N",
+                    color=alt.Color("Motivo:N", scale=escala_motivos, title="Motivo"),
+                    tooltip=["Tipo producto", "Motivo", "Cantidad"],
+                )
+            )
+            etiquetas_g1 = barras_g1.mark_text(dy=-6, fontWeight="bold", color="#111827").encode(
+                text="Cantidad:Q"
+            )
+            st.altair_chart((barras_g1 + etiquetas_g1).properties(height=320), width="stretch")
+
+        with g2:
+            st.markdown("**Unidades reclamadas por medida y motivo**")
+            datos_g2 = (
+                df_rep.groupby(["Medida", "Motivo"], as_index=False)["Cantidad"]
+                .sum()
+            )
+            barras_g2 = (
+                alt.Chart(datos_g2)
+                .mark_bar(cornerRadiusTopRight=4, cornerRadiusBottomRight=4)
+                .encode(
+                    y=alt.Y("Medida:N", sort="-x", title="Medida"),
+                    x=alt.X("Cantidad:Q", title="Unidades reclamadas"),
+                    color=alt.Color("Motivo:N", scale=escala_motivos, title="Motivo"),
+                    tooltip=["Medida", "Motivo", "Cantidad"],
+                )
+            )
+            st.altair_chart(barras_g2.properties(height=320), width="stretch")
+
+        g3, g4 = st.columns(2)
+        with g3:
+            st.markdown("**Distribución por área responsable**")
+            datos_area = df_rep.groupby("Área", as_index=False)["Cantidad"].sum()
+            dona_area = (
+                alt.Chart(datos_area)
+                .mark_arc(innerRadius=55, outerRadius=110)
+                .encode(
+                    theta=alt.Theta("Cantidad:Q"),
+                    color=alt.Color(
+                        "Área:N",
+                        scale=alt.Scale(range=["#0B2559", "#D90429", "#2B6CB0", "#64748B"]),
+                        title="Área",
+                    ),
+                    tooltip=["Área", "Cantidad"],
+                )
+            )
+            st.altair_chart(dona_area.properties(height=280), width="stretch")
+
+        with g4:
+            st.markdown("**Unidades reclamadas por guía**")
+            datos_guia = (
+                df_rep.groupby(["Guía", "Tipo producto"], as_index=False)["Cantidad"]
+                .sum()
+            )
+            barras_guia = (
+                alt.Chart(datos_guia)
+                .mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4)
+                .encode(
+                    x=alt.X("Guía:N", title="Número de guía", axis=alt.Axis(labelAngle=-25)),
+                    y=alt.Y("Cantidad:Q", title="Unidades"),
+                    color=alt.Color(
+                        "Tipo producto:N",
+                        scale=alt.Scale(
+                            domain=["Varillas", "Tubos", "Otros"],
+                            range=["#0B2559", "#D90429", "#64748B"],
+                        ),
+                        title="Producto",
+                    ),
+                    tooltip=["Guía", "Tipo producto", "Cantidad"],
+                )
+            )
+            st.altair_chart(barras_guia.properties(height=280), width="stretch")
+
+    st.divider()
+
+    # Listado de guías del día y exportación
+    st.subheader(f"3. Guías reclamadas ({total_guias})")
+    df_guias_dia = pd.DataFrame(resumen_guias)
+    st.dataframe(df_guias_dia, width="stretch", hide_index=True)
+
+    st.download_button(
+        f"⬇️ Descargar reporte del {etiqueta_periodo.replace('/', '-')} (Excel)",
+        data=historial_a_excel(guias_filtradas),
+        file_name=f"reporte_reclamos_{fecha_ini.strftime('%Y%m%d')}.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        key="descargar_reporte_dia_excel",
+    )
+
+
+with tab3:
+    renderizar_panel_reportes()
